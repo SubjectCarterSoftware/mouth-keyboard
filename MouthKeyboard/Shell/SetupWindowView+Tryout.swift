@@ -107,16 +107,10 @@ extension SetupWindowView {
         didCopyTryoutSample = true
     }
 
-    /// Overall download progress to drive the compact prep bar, or `nil` when the
-    /// active phase is indeterminate (prewarming) or finished.
+    /// Speech-model download progress (0...1, from real bytes) to drive the prep bar,
+    /// or `nil` when the active phase is indeterminate (prewarming) or finished.
     var tryoutModelPrepProgress: Double? {
-        if case .downloading(_, let progress) = whisperModelLoadState.phase {
-            return progress
-        }
-        if case .downloading(_, let progress) = modelLoadState.phase {
-            return progress
-        }
-        return nil
+        transcriptionModelLoadState.phase.downloadProgress
     }
 
     /// Brings global activation online for the in-onboarding tests (the keybind
@@ -225,16 +219,27 @@ extension SetupWindowView {
             tryoutStepIndicator
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Preparing local models…")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
                 if let progress = tryoutModelPrepProgress {
+                    HStack(spacing: 8) {
+                        Text("Downloading speech model…")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(preferences.transcriptionModel.downloadProgressText(fraction: progress))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
                     ProgressView(value: progress)
                         .progressViewStyle(.linear)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Preparing speech model…")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
                 }
             }
         }
@@ -347,10 +352,10 @@ extension SetupWindowView {
             Image(systemName: "hourglass")
                 .font(.system(size: 30, weight: .regular))
                 .foregroundStyle(.secondary)
-            Text("Finishing local setup…")
+            Text("Finishing speech setup…")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            Text("Your transcription and assistant models are still installing. The tryout unlocks automatically the moment they're ready.")
+            Text("Your speech model is still installing. The tryout unlocks automatically the moment they're ready.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

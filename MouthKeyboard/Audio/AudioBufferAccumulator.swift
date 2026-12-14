@@ -7,7 +7,7 @@ enum AudioBufferAccumulatorError: Error {
     case overflow
 }
 
-private let whisperSampleRate: Double = 16_000.0
+private let transcriptionSampleRate: Double = 16_000.0
 private let defaultAccumulatorMaxDuration: TimeInterval = 15 * 60
 private let trimmingWindowDuration: TimeInterval = 0.1
 private let trimmingPreRollDuration: TimeInterval = 0.3
@@ -67,7 +67,7 @@ class AudioBufferAccumulator: AudioBufferReceiving {
         return Double(buffers.reduce(0) { $0 + $1.frameLength }) / format.sampleRate
     }
 
-    func convertToWhisperFormat() throws -> [Float] {
+    func convertToTranscriptionFormat() throws -> [Float] {
         lock.lock()
         let isOverflowed = overflowed
         lock.unlock()
@@ -75,7 +75,7 @@ class AudioBufferAccumulator: AudioBufferReceiving {
             throw AudioBufferAccumulatorError.overflow
         }
         let snapshot = try snapshot()
-        return try Self.convertToWhisperFormat(buffers: snapshot.buffers, format: snapshot.format)
+        return try Self.convertToTranscriptionFormat(buffers: snapshot.buffers, format: snapshot.format)
     }
 
     static func prepareForTranscription(
@@ -87,8 +87,8 @@ class AudioBufferAccumulator: AudioBufferReceiving {
             return samples
         }
 
-        let minimumSampleCount = max(0, Int(ceil(minimumDuration * whisperSampleRate)))
-        let trailingSilenceSampleCount = max(0, Int(ceil(trailingSilenceDuration * whisperSampleRate)))
+        let minimumSampleCount = max(0, Int(ceil(minimumDuration * transcriptionSampleRate)))
+        let trailingSilenceSampleCount = max(0, Int(ceil(trailingSilenceDuration * transcriptionSampleRate)))
         let trimmed = trimLeadingSilence(from: samples)
 
         var prepared = trimmed
@@ -106,8 +106,8 @@ class AudioBufferAccumulator: AudioBufferReceiving {
     }
 
     private static func trimLeadingSilence(from samples: [Float]) -> [Float] {
-        let windowSampleCount = max(1, Int(ceil(trimmingWindowDuration * whisperSampleRate)))
-        let preRollSampleCount = max(0, Int(ceil(trimmingPreRollDuration * whisperSampleRate)))
+        let windowSampleCount = max(1, Int(ceil(trimmingWindowDuration * transcriptionSampleRate)))
+        let preRollSampleCount = max(0, Int(ceil(trimmingPreRollDuration * transcriptionSampleRate)))
 
         guard let firstSpeechRange = firstSpeechWindow(in: samples, windowSampleCount: windowSampleCount) else {
             return samples
@@ -165,12 +165,12 @@ class AudioBufferAccumulator: AudioBufferReceiving {
         )
     }
 
-    private static func convertToWhisperFormat(buffers: [AVAudioPCMBuffer], format: AVAudioFormat) throws -> [Float] {
+    private static func convertToTranscriptionFormat(buffers: [AVAudioPCMBuffer], format: AVAudioFormat) throws -> [Float] {
         guard !buffers.isEmpty else {
             throw AudioBufferAccumulatorError.emptyBuffers
         }
 
-        if format.sampleRate == whisperSampleRate,
+        if format.sampleRate == transcriptionSampleRate,
            format.channelCount == 1,
            format.commonFormat == .pcmFormatFloat32,
            !format.isInterleaved {
@@ -210,20 +210,20 @@ class AudioBufferAccumulator: AudioBufferReceiving {
             offset += frameLength
         }
 
-        let whisperFormat = AVAudioFormat(
+        let transcriptionFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
-            sampleRate: whisperSampleRate,
+            sampleRate: transcriptionSampleRate,
             channels: 1,
             interleaved: false
         )!
 
-        guard let converter = AVAudioConverter(from: format, to: whisperFormat) else {
+        guard let converter = AVAudioConverter(from: format, to: transcriptionFormat) else {
             throw AudioBufferAccumulatorError.conversionFailed
         }
 
-        let ratio = whisperFormat.sampleRate / format.sampleRate
+        let ratio = transcriptionFormat.sampleRate / format.sampleRate
         let outputFrameCapacity = AVAudioFrameCount(Double(totalFrames) * ratio + 1)
-        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: whisperFormat, frameCapacity: outputFrameCapacity) else {
+        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: transcriptionFormat, frameCapacity: outputFrameCapacity) else {
             throw AudioBufferAccumulatorError.conversionFailed
         }
 

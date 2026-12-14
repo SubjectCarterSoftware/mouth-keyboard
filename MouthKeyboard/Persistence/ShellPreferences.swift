@@ -126,9 +126,10 @@ final class ShellPreferences: ObservableObject {
         static let hasRequestedPostEventPermission = "hasRequestedPostEventPermission"
         static let micDeviceUID = "micDeviceUID" // legacy — kept for migration only
         static let micDeviceUIDs = "micDeviceUIDs"
-        static let whisperModel = "whisperModel"
+        // Raw key predates the engine-neutral rename; kept so existing installs migrate.
+        static let transcriptionModel = "whisperModel"
         static let launchAtLogin = "launchAtLogin"
-        static let rewriteModelTier = "rewriteModelTier"
+        static let legacyRewriteModelTier = "rewriteModelTier"
         static let alwaysAutoPaste = "alwaysAutoPaste"
         static let restorePreviousClipboardAfterAutoPaste = "restorePreviousClipboardAfterAutoPaste"
         static let muteSoundEffects = "muteSoundEffects"
@@ -147,7 +148,8 @@ final class ShellPreferences: ObservableObject {
         static let startMouseButtonBindings = "startMouseButtonBindings"
         static let stopMouseButtonBindings = "stopMouseButtonBindings"
         static let holdMouseButtonBindings = "holdMouseButtonBindings"
-        static let cloudLLMConfig = "cloudLLMConfig"
+        static let legacyCloudLLMConfig = "cloudLLMConfig"
+        static let assistantCLIConfig = "assistantCLIConfig"
         static let legacyAllowClipboardAccess = "allowClipboardAccess"
         static let rewriteSystemPromptPrefix = "rewriteSystemPromptPrefix"
         static let recordingPillPosition = "recordingPillPosition"
@@ -248,10 +250,10 @@ final class ShellPreferences: ObservableObject {
         micDeviceUIDs.removeAll { $0 == uid }
     }
 
-    @Published var whisperModel: WhisperModelChoice {
+    @Published var transcriptionModel: TranscriptionModelChoice {
         didSet {
             persistIfNeeded {
-                defaults.set(whisperModel.rawValue, forKey: Keys.whisperModel)
+                defaults.set(transcriptionModel.rawValue, forKey: Keys.transcriptionModel)
             }
         }
     }
@@ -259,14 +261,6 @@ final class ShellPreferences: ObservableObject {
     @Published private(set) var launchAtLogin: Bool
     @Published private(set) var activeTriggerProfile: TriggerProfile
     @Published private(set) var activeDictionaryData: DictionaryData
-
-    @Published var rewriteModelTier: RewriteModelTier {
-        didSet {
-            persistIfNeeded {
-                defaults.set(rewriteModelTier.rawValue, forKey: Keys.rewriteModelTier)
-            }
-        }
-    }
 
     @Published var alwaysAutoPaste: Bool {
         didSet {
@@ -496,11 +490,12 @@ final class ShellPreferences: ObservableObject {
         }
     }
 
-    @Published var cloudLLMConfig: CloudLLMConfig {
+    /// Which signed-in command-line agent handles assistant requests, and how it is run.
+    @Published var assistantCLIConfig: AssistantCLIConfig {
         didSet {
             persistIfNeeded {
-                if let data = try? JSONEncoder().encode(cloudLLMConfig) {
-                    defaults.set(data, forKey: Keys.cloudLLMConfig)
+                if let data = try? JSONEncoder().encode(assistantCLIConfig) {
+                    defaults.set(data, forKey: Keys.assistantCLIConfig)
                 }
             }
         }
@@ -564,12 +559,12 @@ final class ShellPreferences: ObservableObject {
             showsMenuHints = userDefaults.bool(forKey: Keys.showsMenuHints)
         }
 
-        let storedWhisperModel = userDefaults.string(forKey: Keys.whisperModel)
-        let resolvedWhisperModel = WhisperModelChoice.resolvedStoredValue(storedWhisperModel) ?? .recommendedForHardware()
-        whisperModel = resolvedWhisperModel
+        let storedTranscriptionModel = userDefaults.string(forKey: Keys.transcriptionModel)
+        let resolvedTranscriptionModel = TranscriptionModelChoice.resolvedStoredValue(storedTranscriptionModel) ?? .recommendedForHardware()
+        transcriptionModel = resolvedTranscriptionModel
 
-        if storedWhisperModel == WhisperModelChoice.legacyLargeTurboRawValue {
-            userDefaults.set(resolvedWhisperModel.rawValue, forKey: Keys.whisperModel)
+        if let storedTranscriptionModel, storedTranscriptionModel != resolvedTranscriptionModel.rawValue {
+            userDefaults.set(resolvedTranscriptionModel.rawValue, forKey: Keys.transcriptionModel)
         }
 
         let isUITesting = ProcessInfo.processInfo.arguments.contains("-ui-testing")
@@ -579,14 +574,9 @@ final class ShellPreferences: ObservableObject {
             launchAtLogin = SMAppService.mainApp.status == .enabled
         }
 
-        let resolvedRewriteModelTier: RewriteModelTier
-        if let storedTier = userDefaults.string(forKey: Keys.rewriteModelTier),
-           let tier = RewriteModelTier(rawValue: storedTier) {
-            resolvedRewriteModelTier = tier
-        } else {
-            resolvedRewriteModelTier = .standard2B
-        }
-        rewriteModelTier = resolvedRewriteModelTier
+        // The on-device rewrite models and the API-key cloud provider are gone.
+        userDefaults.removeObject(forKey: Keys.legacyRewriteModelTier)
+        userDefaults.removeObject(forKey: Keys.legacyCloudLLMConfig)
 
         userDefaults.removeObject(forKey: "customAssistantModels")
         userDefaults.removeObject(forKey: "assistantModelSelection")
@@ -734,11 +724,15 @@ final class ShellPreferences: ObservableObject {
             legacyKey: Keys.holdMouseButtonBinding
         )
 
-        if let configData = userDefaults.data(forKey: Keys.cloudLLMConfig),
-           let decoded = try? JSONDecoder().decode(CloudLLMConfig.self, from: configData) {
-            cloudLLMConfig = decoded
+        if let configData = userDefaults.data(forKey: Keys.assistantCLIConfig),
+           let decoded = try? JSONDecoder().decode(AssistantCLIConfig.self, from: configData) {
+            assistantCLIConfig = decoded
         } else {
-            cloudLLMConfig = .default
+            // Not persisted until the user changes it, so a CLI installed later can still become the default.
+            let locator = AssistantCLILocator.live
+            assistantCLIConfig = AssistantCLIConfig.defaultConfig(
+                installed: { locator.quickPath(for: $0) != nil }
+            )
         }
 
         userDefaults.removeObject(forKey: Keys.legacyAllowClipboardAccess)
@@ -901,21 +895,21 @@ final class ShellPreferences: ObservableObject {
 
     private static func migratedRewriteSystemPromptPrefix(_ storedValue: String?) -> String {
         guard let storedValue else {
-            return LocalRewriteService.defaultAssistantSystemPromptTemplate
+            return AssistantPrompts.defaultAssistantSystemPromptTemplate
         }
 
         let trimmedValue = storedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedLegacyDefault = LocalRewriteService.legacyDefaultRewritePromptPrefix
+        let trimmedLegacyDefault = AssistantPrompts.legacyDefaultRewritePromptPrefix
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedValue.isEmpty || trimmedValue == trimmedLegacyDefault {
-            return LocalRewriteService.defaultAssistantSystemPromptTemplate
+            return AssistantPrompts.defaultAssistantSystemPromptTemplate
         }
 
-        return LocalRewriteService.normalizeAssistantSystemPromptTemplate(storedValue)
+        return AssistantPrompts.normalizeAssistantSystemPromptTemplate(storedValue)
     }
 
     private static func normalizedRewritePromptPrefix(_ value: String) -> String {
-        LocalRewriteService.normalizeAssistantSystemPromptTemplate(value)
+        AssistantPrompts.normalizeAssistantSystemPromptTemplate(value)
     }
 
     private static func normalizedOptionalPath(_ value: String) -> String {

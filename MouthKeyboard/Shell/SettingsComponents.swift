@@ -716,6 +716,9 @@ struct ModelDownloadStatusRow: View {
     let title: String
     let message: String
     let progress: Double?  // nil = indeterminate
+    /// When set together with `progress`, shows a linear bar with this text
+    /// (percent and MB) instead of the ring.
+    var detail: String? = nil
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -731,7 +734,17 @@ struct ModelDownloadStatusRow: View {
 
             Spacer()
 
-            if let progress {
+            if let progress, let detail {
+                VStack(alignment: .trailing, spacing: 4) {
+                    ProgressView(value: min(max(progress, 0), 1))
+                        .progressViewStyle(.linear)
+                        .frame(width: 120)
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            } else if let progress {
                 CircularProgressRing(progress: progress)
             } else {
                 ProgressView()

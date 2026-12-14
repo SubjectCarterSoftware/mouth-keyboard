@@ -1,5 +1,5 @@
 import Foundation
-import WhisperKit
+import FluidAudio
 
 // MARK: - Error Types
 
@@ -12,11 +12,11 @@ enum TranscriptionError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .modelLoadFailed:
-            return "Failed to load Whisper model."
+            return "Failed to load the transcription model."
         case .noModel:
-            return "Whisper model is not ready. It may still be downloading."
+            return "The transcription model is not ready. It may still be downloading."
         case .inferenceFailed:
-            return "Whisper inference failed during transcription."
+            return "Transcription failed."
         case .noSpeechDetected:
             return "No speech was detected in the audio samples."
         }
@@ -25,48 +25,52 @@ enum TranscriptionError: LocalizedError, Equatable {
 
 // MARK: - Protocol
 
-protocol WhisperTranscribing: Sendable {
-    func prepare(model: WhisperModelChoice) async throws
+protocol SpeechTranscribing: Sendable {
+    func prepare(model: TranscriptionModelChoice) async throws
     func transcribe(samples: [Float]) async throws -> String
-    func loadedModelChoice() async -> WhisperModelChoice?
-    func loadingModelChoice() async -> WhisperModelChoice?
+    func loadedModelChoice() async -> TranscriptionModelChoice?
+    func loadingModelChoice() async -> TranscriptionModelChoice?
     func scheduleIdleUnload(afterNanoseconds duration: UInt64) async
     func cancelScheduledUnload() async
     func unload() async
-    func deleteDownloadedModel(for model: WhisperModelChoice) async throws
+    func deleteDownloadedModel(for model: TranscriptionModelChoice) async throws
 }
 
-extension WhisperTranscribing {
-    func prepare(model: WhisperModelChoice) async throws {}
-    func loadedModelChoice() async -> WhisperModelChoice? { nil }
-    func loadingModelChoice() async -> WhisperModelChoice? { nil }
+extension SpeechTranscribing {
+    func prepare(model: TranscriptionModelChoice) async throws {}
+    func loadedModelChoice() async -> TranscriptionModelChoice? { nil }
+    func loadingModelChoice() async -> TranscriptionModelChoice? { nil }
     func scheduleIdleUnload(afterNanoseconds duration: UInt64) async {}
     func cancelScheduledUnload() async {}
     func unload() async {}
-    func deleteDownloadedModel(for model: WhisperModelChoice) async throws {}
+    func deleteDownloadedModel(for model: TranscriptionModelChoice) async throws {}
 }
 
 // MARK: - Actor
 
-actor WhisperService: WhisperTranscribing {
+actor TranscriptionService: SpeechTranscribing {
     static let idleUnloadDelayNanoseconds: UInt64 = 30 * 1_000_000_000
-    static let shared = WhisperService()
+    static let shared = TranscriptionService()
+
+    /// The ASR engine rejects clips shorter than one second, so shorter
+    /// recordings are padded with trailing silence.
+    static let minimumSampleCount = ASRConstants.minimumRequiredSamples(forSampleRate: 16_000)
 
     struct PreparedModel: Sendable {
-        final class PipelineBox: @unchecked Sendable {
-            let whisperKit: WhisperKit
+        final class ManagerBox: @unchecked Sendable {
+            let manager: AsrManager
 
-            init(_ whisperKit: WhisperKit) {
-                self.whisperKit = whisperKit
+            init(_ manager: AsrManager) {
+                self.manager = manager
             }
         }
 
         let token: UUID
-        let pipeline: PipelineBox?
+        let pipeline: ManagerBox?
 
-        init(whisperKit: WhisperKit) {
+        init(manager: AsrManager) {
             token = UUID()
-            pipeline = PipelineBox(whisperKit)
+            pipeline = ManagerBox(manager)
         }
 
         init(testToken: UUID = UUID()) {
@@ -75,14 +79,17 @@ actor WhisperService: WhisperTranscribing {
         }
     }
 
-    typealias Loader = @Sendable (_ model: WhisperModelChoice, _ directory: URL) async throws -> PreparedModel
+    typealias Loader = @Sendable (_ model: TranscriptionModelChoice, _ directory: URL) async throws -> PreparedModel
+    /// `progressHandler` is only called when the engine reports real progress;
+    /// until then the UI shows an indeterminate download.
     typealias FileDownloader =
         @Sendable (
-            _ model: WhisperModelChoice,
+            _ model: TranscriptionModelChoice,
             _ progressHandler: @Sendable @escaping (Progress) -> Void
         ) async throws -> URL
     typealias Transcriber = @Sendable (_ model: PreparedModel, _ samples: [Float]) async throws -> String
     typealias Unloader = @Sendable (_ model: PreparedModel) async -> Void
+
 
     private let loader: Loader
     private let fileDownloader: FileDownloader
@@ -92,35 +99,40 @@ actor WhisperService: WhisperTranscribing {
     private let hasCustomFileDownloader: Bool
 
     private var cachedModel: PreparedModel?
-    private var currentModelChoiceStorage: WhisperModelChoice?
-    private var loadingModelChoiceStorage: WhisperModelChoice?
+    private var currentModelChoiceStorage: TranscriptionModelChoice?
+    private var loadingModelChoiceStorage: TranscriptionModelChoice?
     private var loadTask: Task<PreparedModel, Error>?
-    private var fileDownloadTasks: [WhisperModelChoice: Task<URL, Error>] = [:]
-    private var fileDownloadProgressObservers: [WhisperModelChoice: [UUID: @Sendable (Progress) -> Void]] = [:]
+    private var fileDownloadTasks: [TranscriptionModelChoice: Task<URL, Error>] = [:]
+    private var fileDownloadProgressObservers: [TranscriptionModelChoice: [UUID: @Sendable (Progress) -> Void]] = [:]
     private var idleUnloadTask: Task<Void, Never>?
+    /// Where model files live. `nil` means the real Application Support folder;
+    /// tests pass a temporary folder so they can never touch the user's model.
+    private let modelsBaseURL: URL?
 
     init(
+        modelsBaseURL: URL? = nil,
         loader: Loader? = nil,
         fileDownloader: FileDownloader? = nil,
-        transcriber: @escaping Transcriber = WhisperService.defaultTranscriber,
-        unloader: @escaping Unloader = WhisperService.defaultUnloader
+        transcriber: @escaping Transcriber = TranscriptionService.defaultTranscriber,
+        unloader: @escaping Unloader = TranscriptionService.defaultUnloader
     ) {
+        self.modelsBaseURL = modelsBaseURL
         self.hasCustomLoader = loader != nil
         self.hasCustomFileDownloader = fileDownloader != nil
-        self.loader = loader ?? WhisperService.makeDefaultLoader()
+        self.loader = loader ?? TranscriptionService.makeDefaultLoader()
         self.fileDownloader = fileDownloader ?? { model, progressHandler in
-            try await WhisperService.downloadModelVariant(model, progressHandler: progressHandler)
+            try await TranscriptionService.downloadModelFilesForDefaultDownloader(model, progressHandler: progressHandler)
         }
         self.transcriber = transcriber
         self.unloader = unloader
     }
 
-    func prepare(model: WhisperModelChoice) async throws {
+    func prepare(model: TranscriptionModelChoice) async throws {
         _ = try await resolveModel(for: model)
     }
 
-    func prepare(model: String = WhisperModelChoice.baseEN.rawValue) async throws {
-        guard let choice = WhisperModelChoice.resolvedStoredValue(model) else {
+    func prepare(model: String = TranscriptionModelChoice.parakeetV2.rawValue) async throws {
+        guard let choice = TranscriptionModelChoice.resolvedStoredValue(model) else {
             throw TranscriptionError.modelLoadFailed
         }
         _ = try await resolveModel(for: choice)
@@ -134,11 +146,11 @@ actor WhisperService: WhisperTranscribing {
         return try await transcriber(cachedModel, samples)
     }
 
-    func loadedModelChoice() async -> WhisperModelChoice? {
+    func loadedModelChoice() async -> TranscriptionModelChoice? {
         cachedModel == nil ? nil : currentModelChoiceStorage
     }
 
-    func loadingModelChoice() async -> WhisperModelChoice? {
+    func loadingModelChoice() async -> TranscriptionModelChoice? {
         loadingModelChoiceStorage
     }
 
@@ -170,7 +182,7 @@ actor WhisperService: WhisperTranscribing {
         await unloadCurrentModel()
     }
 
-    func deleteDownloadedModel(for model: WhisperModelChoice) async throws {
+    func deleteDownloadedModel(for model: TranscriptionModelChoice) async throws {
         if currentModelChoiceStorage == model || loadingModelChoiceStorage == model {
             await unload()
         }
@@ -178,11 +190,11 @@ actor WhisperService: WhisperTranscribing {
         fileDownloadTasks[model]?.cancel()
         fileDownloadTasks[model] = nil
         fileDownloadProgressObservers[model] = nil
-        try Self.deleteDownloadedModelFiles(for: model)
+        try Self.deleteDownloadedModelFiles(for: model, baseURL: modelsBaseURL)
     }
 
     func downloadFiles(
-        for model: WhisperModelChoice,
+        for model: TranscriptionModelChoice,
         progressHandler: @Sendable @escaping (Progress) -> Void = { _ in }
     ) async throws -> URL {
         let observerID = UUID()
@@ -223,7 +235,7 @@ actor WhisperService: WhisperTranscribing {
         }
     }
 
-    private func resolveModel(for model: WhisperModelChoice) async throws -> PreparedModel {
+    private func resolveModel(for model: TranscriptionModelChoice) async throws -> PreparedModel {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
 
@@ -248,13 +260,13 @@ actor WhisperService: WhisperTranscribing {
         let loader = self.loader
         let task = Task { [hasCustomLoader, hasCustomFileDownloader, loader, model, self] in
             if hasCustomLoader && !hasCustomFileDownloader {
-                return try await loader(model, Self.downloadedModelDirectory(for: model))
+                return try await loader(model, Self.downloadedModelDirectory(for: model, baseURL: modelsBaseURL))
             }
 
             // Prefer already-downloaded local artifacts to avoid stalling on
             // remote snapshot checks when the model is already present.
-            if !hasCustomLoader && !hasCustomFileDownloader && Self.isModelDownloaded(model) {
-                let localDirectory = Self.downloadedModelDirectory(for: model)
+            if !hasCustomLoader && !hasCustomFileDownloader && Self.isModelDownloaded(model, baseURL: modelsBaseURL) {
+                let localDirectory = Self.downloadedModelDirectory(for: model, baseURL: modelsBaseURL)
                 do {
                     return try await loader(model, localDirectory)
                 } catch {
@@ -290,7 +302,7 @@ actor WhisperService: WhisperTranscribing {
         currentModelChoiceStorage = nil
     }
 
-    private func broadcastFileDownloadProgress(_ progress: Progress, for model: WhisperModelChoice) {
+    private func broadcastFileDownloadProgress(_ progress: Progress, for model: TranscriptionModelChoice) {
         guard let observers = fileDownloadProgressObservers[model]?.values else { return }
         for observer in observers {
             observer(progress)
@@ -299,31 +311,27 @@ actor WhisperService: WhisperTranscribing {
 
     private static func makeDefaultLoader() -> Loader {
         { model, directory in
-            let config = WhisperKitConfig(
-                model: model.rawValue,
-                downloadBase: persistentDownloadBaseURL(),
-                modelFolder: directory.path,
-                verbose: false,
-                prewarm: false,
-                load: true,
-                download: false
-            )
-            let whisperKit = try await WhisperKit(config)
-            return PreparedModel(whisperKit: whisperKit)
+            let models = try await AsrModels.load(from: directory, version: asrVersion(for: model))
+            let manager = AsrManager(config: .default, models: models)
+            return PreparedModel(manager: manager)
         }
     }
 
     private static func defaultTranscriber(model: PreparedModel, samples: [Float]) async throws -> String {
-        guard let whisperKit = model.pipeline?.whisperKit else {
+        guard let manager = model.pipeline?.manager else {
             throw TranscriptionError.noModel
         }
 
-        let options = DecodingOptions(language: "en")
+        var paddedSamples = samples
+        if paddedSamples.count < minimumSampleCount {
+            paddedSamples.append(contentsOf: [Float](repeating: 0, count: minimumSampleCount - paddedSamples.count))
+        }
+
         do {
-            let results = try await whisperKit.transcribe(audioArray: samples, decodeOptions: options)
-            let text = results.map(\.text)
-                .joined()
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Each recording is independent, so decode from a fresh decoder state.
+            var decoderState = TdtDecoderState.make(decoderLayers: await manager.decoderLayerCount)
+            let result = try await manager.transcribe(paddedSamples, decoderState: &decoderState)
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
             guard !text.isEmpty else {
                 throw TranscriptionError.noSpeechDetected
@@ -338,32 +346,51 @@ actor WhisperService: WhisperTranscribing {
     }
 
     private static func defaultUnloader(model: PreparedModel) async {
-        guard let whisperKit = model.pipeline?.whisperKit else {
-            return
-        }
-        await whisperKit.unloadModels()
+        await model.pipeline?.manager.cleanup()
     }
 
-    private static func downloadModelVariant(
-        _ model: WhisperModelChoice,
+    private static func asrVersion(for model: TranscriptionModelChoice) -> AsrModelVersion {
+        switch model {
+        case .parakeetV2: return .v2
+        }
+    }
+
+    /// Downloads the model into `downloadedModelDirectory(for:)`, forwarding
+    /// FluidAudio's download progress.
+    private static func downloadModelFilesForDefaultDownloader(
+        _ model: TranscriptionModelChoice,
         progressHandler: @Sendable @escaping (Progress) -> Void
     ) async throws -> URL {
-        try await WhisperKit.download(
-            variant: model.rawValue,
-            downloadBase: persistentDownloadBaseURL(),
-            progressCallback: progressHandler
+        let directory = downloadedModelDirectory(for: model)
+        return try await AsrModels.download(
+            to: directory,
+            version: asrVersion(for: model),
+            progressHandler: { downloadProgress in
+                // FluidAudio's fraction is byte-weighted: the download phase fills the
+                // first half and Core ML compilation the second. Report only the
+                // download half as 0...1 so the UI shows real bytes transferred.
+                let downloadFraction: Double
+                if case .compiling = downloadProgress.phase {
+                    downloadFraction = 1
+                } else {
+                    downloadFraction = min(max(downloadProgress.fractionCompleted / 0.5, 0), 1)
+                }
+                let progress = Progress(totalUnitCount: 1_000)
+                progress.completedUnitCount = Int64(downloadFraction * 1_000)
+                progressHandler(progress)
+            }
         )
     }
 
     static func downloadModelFiles(
-        for model: WhisperModelChoice,
+        for model: TranscriptionModelChoice,
         progressHandler: @Sendable @escaping (Progress) -> Void = { _ in }
     ) async throws -> URL {
         try await shared.downloadFiles(for: model, progressHandler: progressHandler)
     }
 
     static func isModelDownloaded(
-        _ model: WhisperModelChoice,
+        _ model: TranscriptionModelChoice,
         baseURL: URL? = nil,
         fileManager: FileManager = .default
     ) -> Bool {
@@ -371,78 +398,37 @@ actor WhisperService: WhisperTranscribing {
         guard fileManager.fileExists(atPath: directory.path) else {
             return false
         }
-
-        return requiredModelArtifacts.allSatisfy { artifact in
-            compiledModelDirectoryLooksComplete(
-                at: directory.appendingPathComponent(artifact, isDirectory: true),
-                fileManager: fileManager
-            )
-        }
+        return AsrModels.modelsExist(at: directory, version: asrVersion(for: model))
     }
 
+    /// FluidAudio keeps each model in `<parent>/<repo folder name>`, so the
+    /// directory name must match its repo folder name.
     static func downloadedModelDirectory(
-        for model: WhisperModelChoice,
-        baseURL: URL? = nil
-    ) -> URL {
-        downloadedModelDirectory(forModelIdentifier: model.rawValue, baseURL: baseURL)
-    }
-
-    static func downloadedModelDirectory(
-        forModelIdentifier modelIdentifier: String,
+        for model: TranscriptionModelChoice,
         baseURL: URL? = nil
     ) -> URL {
         let resolvedBaseURL = baseURL ?? persistentDownloadBaseURL()
-        return resolvedBaseURL
-            .appendingPathComponent("models", isDirectory: true)
-            .appendingPathComponent("argmaxinc", isDirectory: true)
-            .appendingPathComponent("whisperkit-coreml", isDirectory: true)
-            .appendingPathComponent("openai_whisper-\(modelIdentifier)", isDirectory: true)
+        switch model {
+        case .parakeetV2:
+            // Ask FluidAudio for its folder name instead of hardcoding it: a
+            // mismatch made the downloaded model look missing forever.
+            return resolvedBaseURL.appendingPathComponent(Repo.parakeetV2.folderName, isDirectory: true)
+        }
     }
 
     static func deleteDownloadedModelFiles(
-        for model: WhisperModelChoice,
+        for model: TranscriptionModelChoice,
         baseURL: URL? = nil,
         fileManager: FileManager = .default
     ) throws {
-        try deleteDownloadedModelFiles(
-            forModelIdentifier: model.rawValue,
-            baseURL: baseURL,
-            fileManager: fileManager
-        )
-    }
-
-    static func deleteLegacyUnsupportedModelFiles(
-        baseURL: URL? = nil,
-        fileManager: FileManager = .default
-    ) throws {
-        try deleteDownloadedModelFiles(
-            forModelIdentifier: WhisperModelChoice.legacyLargeTurboRawValue,
-            baseURL: baseURL,
-            fileManager: fileManager
-        )
-    }
-
-    private static func deleteDownloadedModelFiles(
-        forModelIdentifier modelIdentifier: String,
-        baseURL: URL? = nil,
-        fileManager: FileManager = .default
-    ) throws {
-        let directory = downloadedModelDirectory(forModelIdentifier: modelIdentifier, baseURL: baseURL)
+        let directory = downloadedModelDirectory(for: model, baseURL: baseURL)
         if fileManager.fileExists(atPath: directory.path) {
             try fileManager.removeItem(at: directory)
-        }
-
-        let downloadCacheDirectory = downloadedModelCacheDirectory(
-            forModelIdentifier: modelIdentifier,
-            baseURL: baseURL
-        )
-        if fileManager.fileExists(atPath: downloadCacheDirectory.path) {
-            try fileManager.removeItem(at: downloadCacheDirectory)
         }
     }
 
     static func deleteIncompleteDownloadedModelFilesIfNeeded(
-        for model: WhisperModelChoice,
+        for model: TranscriptionModelChoice,
         baseURL: URL? = nil,
         fileManager: FileManager = .default
     ) throws {
@@ -452,34 +438,8 @@ actor WhisperService: WhisperTranscribing {
         try deleteDownloadedModelFiles(for: model, baseURL: baseURL, fileManager: fileManager)
     }
 
-    static func downloadedModelCacheDirectory(
-        for model: WhisperModelChoice,
-        baseURL: URL? = nil
-    ) -> URL {
-        downloadedModelCacheDirectory(forModelIdentifier: model.rawValue, baseURL: baseURL)
-    }
-
-    static func downloadedModelCacheDirectory(
-        forModelIdentifier modelIdentifier: String,
-        baseURL: URL? = nil
-    ) -> URL {
-        let resolvedBaseURL = baseURL ?? persistentDownloadBaseURL()
-        return resolvedBaseURL
-            .appendingPathComponent("models", isDirectory: true)
-            .appendingPathComponent("argmaxinc", isDirectory: true)
-            .appendingPathComponent("whisperkit-coreml", isDirectory: true)
-            .appendingPathComponent(".cache", isDirectory: true)
-            .appendingPathComponent("huggingface", isDirectory: true)
-            .appendingPathComponent("download", isDirectory: true)
-            .appendingPathComponent("openai_whisper-\(modelIdentifier)", isDirectory: true)
-    }
-
     private static func persistentDownloadBaseURL(fileManager: FileManager = .default) -> URL {
-        // Keep Whisper downloads in Application Support so the app no longer probes Documents at runtime.
-        applicationSupportDownloadBaseURL(fileManager: fileManager)
-    }
-
-    private static func applicationSupportDownloadBaseURL(fileManager: FileManager) -> URL {
+        // Keep downloads in the app's own Application Support area.
         if let appSupport = try? fileManager.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
@@ -488,12 +448,12 @@ actor WhisperService: WhisperTranscribing {
         ) {
             return appSupport
                 .appendingPathComponent("MouthKeyboard", isDirectory: true)
-                .appendingPathComponent("WhisperModel", isDirectory: true)
+                .appendingPathComponent("TranscriptionModel", isDirectory: true)
         }
 
         return fileManager.temporaryDirectory
             .appendingPathComponent("MouthKeyboard", isDirectory: true)
-            .appendingPathComponent("WhisperModel", isDirectory: true)
+            .appendingPathComponent("TranscriptionModel", isDirectory: true)
     }
 
     private func completedProgress() -> Progress {
@@ -501,38 +461,10 @@ actor WhisperService: WhisperTranscribing {
         done.completedUnitCount = 1
         return done
     }
-
-    private static let requiredModelArtifacts = [
-        "AudioEncoder.mlmodelc",
-        "MelSpectrogram.mlmodelc",
-        "TextDecoder.mlmodelc"
-    ]
-
-    private static let requiredCompiledModelArtifacts = [
-        "coremldata.bin",
-        "metadata.json",
-        "model.mil",
-        "weights/weight.bin"
-    ]
-
-    private static func compiledModelDirectoryLooksComplete(
-        at directory: URL,
-        fileManager: FileManager
-    ) -> Bool {
-        guard fileManager.fileExists(atPath: directory.path) else {
-            return false
-        }
-
-        return requiredCompiledModelArtifacts.allSatisfy { artifact in
-            fileManager.fileExists(
-                atPath: directory.appendingPathComponent(artifact, isDirectory: false).path
-            )
-        }
-    }
 }
 
 @MainActor
-final class WhisperModelLoadState: ObservableObject {
+final class TranscriptionModelLoadState: ObservableObject {
     struct ModelStatus: Equatable {
         let isDownloaded: Bool
         let isWarm: Bool
@@ -544,12 +476,13 @@ final class WhisperModelLoadState: ObservableObject {
 
     enum Phase: Equatable {
         case idle
-        case downloading(model: WhisperModelChoice, progress: Double)
-        case prewarming(model: WhisperModelChoice)
-        case ready(model: WhisperModelChoice)
-        case failed(model: WhisperModelChoice, message: String)
+        /// `progress` is nil while the engine reports none (indeterminate).
+        case downloading(model: TranscriptionModelChoice, progress: Double?)
+        case prewarming(model: TranscriptionModelChoice)
+        case ready(model: TranscriptionModelChoice)
+        case failed(model: TranscriptionModelChoice, message: String)
 
-        var activeModel: WhisperModelChoice? {
+        var activeModel: TranscriptionModelChoice? {
             switch self {
             case .idle: return nil
             case .downloading(let model, _), .prewarming(let model), .ready(let model), .failed(let model, _): return model
@@ -563,6 +496,11 @@ final class WhisperModelLoadState: ObservableObject {
             return nil
         }
 
+        var isDownloading: Bool {
+            if case .downloading = self { return true }
+            return false
+        }
+
         var isTransferInFlight: Bool {
             switch self {
             case .downloading, .prewarming: return true
@@ -571,31 +509,33 @@ final class WhisperModelLoadState: ObservableObject {
         }
     }
 
-    static let shared = WhisperModelLoadState()
+    static let shared = TranscriptionModelLoadState()
 
     @Published private(set) var phase: Phase = .idle
-    @Published private(set) var downloadedModels: Set<WhisperModelChoice> = []
-    @Published private(set) var warmModel: WhisperModelChoice?
-    @Published private(set) var loadingModel: WhisperModelChoice?
-    @Published private(set) var deletingModel: WhisperModelChoice?
+    @Published private(set) var downloadedModels: Set<TranscriptionModelChoice> = []
+    @Published private(set) var warmModel: TranscriptionModelChoice?
+    @Published private(set) var loadingModel: TranscriptionModelChoice?
+    @Published private(set) var deletingModel: TranscriptionModelChoice?
 
     private var downloadTask: Task<Void, Never>?
     private var statusRefreshTask: Task<Void, Never>?
 
-    func startDownload(for model: WhisperModelChoice) {
+    func startDownload(for model: TranscriptionModelChoice) {
         downloadTask?.cancel()
-        phase = .downloading(model: model, progress: 0)
+        phase = .downloading(model: model, progress: nil)
         refreshStatus()
 
         downloadTask = Task { [weak self] in
             guard let self else { return }
 
             do {
-                _ = try await WhisperService.downloadModelFiles(for: model) { [weak self] progress in
+                _ = try await TranscriptionService.downloadModelFiles(for: model) { [weak self] progress in
+                    guard !progress.isIndeterminate, progress.totalUnitCount > 0 else { return }
                     let fraction = min(max(progress.fractionCompleted, 0), 1)
                     Task { @MainActor [weak self] in
-                        guard let self, case .downloading = self.phase else { return }
-                        self.phase = .downloading(model: model, progress: fraction)
+                        guard let self, case .downloading(_, let current) = self.phase else { return }
+                        // Keep the bar monotonic: FluidAudio runs several load passes.
+                        self.phase = .downloading(model: model, progress: max(current ?? 0, fraction))
                     }
                 }
                 guard !Task.isCancelled else { return }
@@ -604,9 +544,9 @@ final class WhisperModelLoadState: ObservableObject {
                 // happens here rather than on the user's first activation.
                 phase = .prewarming(model: model)
                 refreshStatus()
-                try? await WhisperService.shared.prepare(model: model)
-                await WhisperService.shared.scheduleIdleUnload(
-                    afterNanoseconds: WhisperService.idleUnloadDelayNanoseconds
+                try? await TranscriptionService.shared.prepare(model: model)
+                await TranscriptionService.shared.scheduleIdleUnload(
+                    afterNanoseconds: TranscriptionService.idleUnloadDelayNanoseconds
                 )
                 guard !Task.isCancelled else { return }
 
@@ -623,14 +563,14 @@ final class WhisperModelLoadState: ObservableObject {
         }
     }
 
-    func status(for model: WhisperModelChoice) -> ModelStatus {
+    func status(for model: TranscriptionModelChoice) -> ModelStatus {
         let isPrewarming: Bool
         if case .prewarming(let m) = phase { isPrewarming = m == model } else { isPrewarming = false }
         return ModelStatus(
             isDownloaded: downloadedModels.contains(model),
             isWarm: warmModel == model,
             isLoading: loadingModel == model,
-            isDownloading: phase.activeModel == model && phase.downloadProgress != nil,
+            isDownloading: phase.activeModel == model && phase.isDownloading,
             isPrewarming: isPrewarming,
             isDeleting: deletingModel == model
         )
@@ -642,12 +582,12 @@ final class WhisperModelLoadState: ObservableObject {
             guard let self else { return }
             // Perform filesystem check off the main actor to avoid blocking the UI.
             let newDownloaded = await Task.detached {
-                Set(WhisperModelChoice.allCases.filter { model in
-                    WhisperService.isModelDownloaded(model)
+                Set(TranscriptionModelChoice.allCases.filter { model in
+                    TranscriptionService.isModelDownloaded(model)
                 })
             }.value
-            let warmModel = await WhisperService.shared.loadedModelChoice()
-            let loadingModel = await WhisperService.shared.loadingModelChoice()
+            let warmModel = await TranscriptionService.shared.loadedModelChoice()
+            let loadingModel = await TranscriptionService.shared.loadingModelChoice()
             guard !Task.isCancelled else { return }
             if self.downloadedModels != newDownloaded {
                 self.downloadedModels = newDownloaded
@@ -662,7 +602,7 @@ final class WhisperModelLoadState: ObservableObject {
         }
     }
 
-    func deleteModel(for model: WhisperModelChoice) {
+    func deleteModel(for model: TranscriptionModelChoice) {
         downloadTask?.cancel()
         downloadTask = nil
         phase = .idle
@@ -672,7 +612,7 @@ final class WhisperModelLoadState: ObservableObject {
             guard let self else { return }
 
             do {
-                try await WhisperService.shared.deleteDownloadedModel(for: model)
+                try await TranscriptionService.shared.deleteDownloadedModel(for: model)
                 if self.phase.activeModel == model {
                     self.phase = .idle
                 }

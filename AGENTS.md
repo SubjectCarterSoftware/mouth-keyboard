@@ -29,12 +29,13 @@ one-time "enable automation mode" prompt, and potentially mic/accessibility.
 - **Run them only when you are at the machine to approve the prompts**, by
   selecting the **`MouthKeyboardManualUI`** scheme (it sets `RUN_UI_TESTS=1`).
 
-### Real-model integration tests (slow, need local models)
+### Assistant CLI tests
 
-`LLMRewriteServiceIntegrationTests` and `RealModelIntegrationTests` load real
-MLX models and are slow (minutes). They skip unless `RUN_MODEL_INTEGRATION_TESTS=1`.
-Run them when validating the actual model-loading / inference path, not in the
-default suite.
+The assistant is a signed-in command-line agent (Claude Code, Codex or
+Antigravity) run one-shot per request. Tests never launch a CLI: the process
+runner is injected (see `AssistantCLIServiceTests`), so the suite checks
+command generation, stdin contents, model-list parsing and error mapping only.
+To try a real CLI, use the **Test** button in Settings → Advanced → Assistant CLI.
 
 ## Build output
 

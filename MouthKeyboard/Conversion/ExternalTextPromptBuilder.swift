@@ -206,84 +206,43 @@ enum ExternalTextPromptBuilder {
         "businesslike",
     ]
 
-    /// Builds the body text for the rewrite service when routed assistant
-    /// context should be included alongside dictated speech.
+    /// Builds the body for an assistant request. Every captured source that has
+    /// text is included in its own labelled section after the spoken request, and
+    /// the model decides which (if any) the request refers to. With no source
+    /// available the body is just the request (see `buildDirectBody`).
     static func buildBody(
         dictatedContent: String,
         selectedText: String?,
         clipboardText: String?,
-        lastTranscription: String? = nil,
-        oversizeSources: Set<AssistantContextTargetMode> = [],
-        routingDecision: AssistantContextRoutingDecision
+        lastTranscription: String? = nil
     ) -> String {
         let trimmedDictation = normalizedText(dictatedContent) ?? ""
-        let trimmedSelectedText = normalizedText(selectedText)
-        let trimmedClipboardText = normalizedText(clipboardText)
-        let trimmedLastTranscription = normalizedText(lastTranscription)
 
-        guard routingDecision.injectsExternalText else {
-            return trimmedDictation
+        let sections: [(label: String, content: String)] = [
+            (selectedTextLabel, normalizedText(selectedText)),
+            (clipboardTextLabel, normalizedText(clipboardText)),
+            (previousDictationLabel, normalizedText(lastTranscription)),
+        ].compactMap { label, content in
+            content.map { (label, $0) }
         }
 
-        func content(for targetMode: AssistantContextTargetMode) -> String? {
-            switch targetMode {
-            case .selectedText:
-                return trimmedSelectedText
-            case .clipboard:
-                return trimmedClipboardText
-            case .lastTranscription:
-                return trimmedLastTranscription
-            case .none:
-                return nil
-            }
-        }
-
-        // Partition matched sources into those whose text we can include and those
-        // too large to fit. Oversize sources keep a short placeholder section so the
-        // model can tell the user their text couldn't be processed rather than
-        // answering as if no context was provided.
-        var includedSources: [AssistantContextMatchedSource] = []
-        var oversizeMatched: [AssistantContextMatchedSource] = []
-        var sourceSections: [String] = []
-
-        for matchedSource in routingDecision.matchedSources {
-            if oversizeSources.contains(matchedSource.targetMode) {
-                oversizeMatched.append(matchedSource)
-                sourceSections.append(buildOversizeNoticeSection(for: matchedSource.targetMode))
-            } else {
-                includedSources.append(matchedSource)
-                if let content = content(for: matchedSource.targetMode) {
-                    sourceSections.append(
-                        buildTextTargetSection(
-                            sourceLabel: neutralSectionLabel(for: matchedSource.targetMode),
-                            content: content
-                        )
-                    )
-                }
-            }
-        }
-
-        guard !sourceSections.isEmpty else {
-            return trimmedDictation
+        guard !sections.isEmpty else {
+            return buildDirectBody(dictatedContent: trimmedDictation)
         }
 
         var promptComponents: [String] = []
-
         if !trimmedDictation.isEmpty {
             promptComponents.append("User request:\n\(trimmedDictation)")
         }
-
-        promptComponents.append(
-            contextUsageInstruction(
-                includedSources: includedSources,
-                oversizeSources: oversizeMatched,
-                dictatedContent: trimmedDictation
-            )
-        )
-        promptComponents.append(contentsOf: sourceSections)
+        promptComponents.append(sourceUsageInstruction(includedLabels: sections.map(\.label)))
+        promptComponents.append(contentsOf: sections.map { "\($0.label):\n\($0.content)" })
 
         return promptComponents.joined(separator: "\n\n")
     }
+
+    static let selectedTextLabel = "Selected text"
+    static let clipboardTextLabel = "Copied text (clipboard)"
+    static let previousDictationLabel = "Previous dictation"
 
     /// Builds the body for a direct assistant request that references no external
     /// context. The dictation is the request itself, so format/tone keywords shape
@@ -374,115 +333,7 @@ enum ExternalTextPromptBuilder {
         }
     }
 
-    private static func buildTextTargetSection(
-        sourceLabel: String,
-        content: String
-    ) -> String {
-        let quotedContent = "\"\(content.replacingOccurrences(of: "\"", with: "\\\""))\""
-        return "\(sourceLabel):\n\(quotedContent)"
-    }
-
-    private static func neutralSectionLabel(for targetMode: AssistantContextTargetMode) -> String {
-        switch targetMode {
-        case .selectedText:
-            return "selected context provided below"
-        case .clipboard:
-            return "copied context provided below"
-        case .lastTranscription:
-            return "transcript context provided below"
-        case .none:
-            return "context provided below"
-        }
-    }
-
-    private static func contextUsageInstruction(
-        includedSources: [AssistantContextMatchedSource],
-        oversizeSources: [AssistantContextMatchedSource],
-        dictatedContent: String
-    ) -> String {
-        let shape = composedSingleSourceRequestShape(for: dictatedContent)
-
-        // Every referenced source was too large to include — there is no source
-        // text to transform, so instruct the model to report that honestly.
-        guard !includedSources.isEmpty else {
-            return allOversizeInstruction(for: oversizeSources)
-        }
-
-        var instruction: String
-        if includedSources.count == 1, let matchedSource = includedSources.first {
-            instruction = singleSourceInstruction(
-                for: shape,
-                sourceLabel: neutralSectionLabel(for: matchedSource.targetMode)
-            )
-        } else {
-            instruction = multiSourceInstruction(for: shape)
-        }
-
-        if !oversizeSources.isEmpty {
-            instruction += "\n" + oversizeCaveatLine(for: oversizeSources)
-        }
-        return instruction
-    }
-
-    /// Section emitted in place of a source's text when it is too large to include.
-    /// Self-describing so even a weak local model won't try to transform it literally.
-    private static func buildOversizeNoticeSection(
-        for targetMode: AssistantContextTargetMode
-    ) -> String {
-        let label = neutralSectionLabel(for: targetMode)
-        return "\(label):\n[Too large to include — the \(sourceNoun(for: targetMode)) exceeded the assistant's size limit and was not provided.]"
-    }
-
-    /// Instruction used when no referenced source text could be included at all.
-    private static func allOversizeInstruction(
-        for oversizeSources: [AssistantContextMatchedSource]
-    ) -> String {
-        let joined = listPhrase(oversizeSources.map { sourceNoun(for: $0.targetMode) })
-        return [
-            "The user wants you to work with their \(joined) (see the request above), but it was too large to include here.",
-            "Do not fabricate, guess, or summarize its contents.",
-            "Briefly and politely tell the user you couldn't complete the request because the \(joined) was too large to process, and suggest selecting or copying a smaller portion.",
-        ].joined(separator: "\n")
-    }
-
-    /// Caveat appended when some sources were included but others were too large.
-    private static func oversizeCaveatLine(
-        for oversizeSources: [AssistantContextMatchedSource]
-    ) -> String {
-        let joined = listPhrase(oversizeSources.map { sourceNoun(for: $0.targetMode) })
-        return "Note: the \(joined) was too large to include; do not fabricate its contents, and let the user know that part was too large to process."
-    }
-
-    /// Plain-language noun for a source, used in user-facing notices.
-    private static func sourceNoun(for targetMode: AssistantContextTargetMode) -> String {
-        switch targetMode {
-        case .selectedText:
-            return "selected text"
-        case .clipboard:
-            return "copied text"
-        case .lastTranscription:
-            return "transcript"
-        case .none:
-            return "text"
-        }
-    }
-
-    /// Joins items into a natural English list: "a", "a and b", "a, b, and c".
-    private static func listPhrase(_ items: [String]) -> String {
-        switch items.count {
-        case 0:
-            return ""
-        case 1:
-            return items[0]
-        case 2:
-            return "\(items[0]) and \(items[1])"
-        default:
-            let head = items.dropLast().joined(separator: ", ")
-            return "\(head), and \(items[items.count - 1])"
-        }
-    }
-
-    /// Grounding lines emitted whenever captured source text is injected. The
+    /// Grounding lines emitted whenever captured source text is included. The
     /// request reaches the model verbatim, so phrasing like "my clipboard" or
     /// "what's selected" would otherwise read as something the model must go
     /// access. These lines map every such mention to the included sections and
@@ -492,158 +343,19 @@ enum ExternalTextPromptBuilder {
         "Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.",
     ]
 
-    private static func singleSourceInstruction(
-        for shape: ComposedSingleSourceRequestShape,
-        sourceLabel: String
-    ) -> String {
-        var instructionLines = [
-            "Use the \(sourceLabel) as the exact text to transform.",
-            "Apply the user request directly to that text itself.",
+    /// Instructions placed between the request and the source sections. The
+    /// model, not the app, decides which sources the request refers to.
+    private static func sourceUsageInstruction(includedLabels: [String]) -> String {
+        var lines = [
+            "The app captured the text sections listed at the end of this message (\(includedLabels.joined(separator: ", "))). They are context, not part of the request.",
+            "Use a section only when the request refers to it or clearly needs it. Ignore every other section entirely: never mention, summarize, or quote a section the request does not need.",
+            "If the request is to write something new, ignore all of the sections.",
+            "If the request refers to text that is not among the included sections, say plainly that it wasn't captured instead of inventing it.",
         ]
-
-        instructionLines.append(contentsOf: capturedContextGroundingLines)
-
-        instructionLines.append(contentsOf: requestShapeInstructionLines(for: shape))
-
-        instructionLines.append(
-            shape.hasSpecificRules
-                ? "Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them."
-                : "Preserve concrete facts unless the user asks to change them."
-        )
-        instructionLines.append(
-            shape.hasSpecificRules
-                ? "Do not invent new information, describe the change, or return the source text unchanged."
-                : "Do not describe the change or return the source text unchanged."
-        )
-        instructionLines.append(finalOutputInstruction(for: shape))
-
-        return instructionLines.joined(separator: "\n")
-    }
-
-    private static func multiSourceInstruction(
-        for shape: ComposedSingleSourceRequestShape
-    ) -> String {
-        var instructionLines = [
-            "Use the provided sections below as the source text for the user request above.",
-            "Apply the request directly to that source material.",
-        ]
-
-        instructionLines.append(contentsOf: capturedContextGroundingLines)
-        instructionLines.append(contentsOf: [
-            "Preserve concrete facts from each section unless the user asks to change them.",
-            "Rewrite, compare, merge, summarize, or combine the provided sections as needed.",
-        ])
-
-        instructionLines.append(contentsOf: requestShapeInstructionLines(for: shape))
-
-        instructionLines.append(
-            shape.format == nil
-                ? "Return only the final transformed result."
-                : finalOutputInstruction(for: shape)
-        )
-
-        return instructionLines.joined(separator: "\n")
-    }
-
-    /// Shared format/tone instruction lines applied to provided source text,
-    /// reused by single- and multi-source context instructions.
-    private static func requestShapeInstructionLines(
-        for shape: ComposedSingleSourceRequestShape
-    ) -> [String] {
-        var lines: [String] = []
-
-        if shape.appliesLanguageCleanup {
-            lines.append(
-                "Correct grammar, spelling, punctuation, wording, and sentence clarity."
-            )
-        }
-
-        if shape.appliesToneSoftening {
-            lines.append(
-                "Rewrite it so it becomes much kinder and more professional while still communicating the same point."
-            )
-            lines.append(
-                "Keep the same core point, criticism, and urgency unless the user asks to change them."
-            )
-            lines.append(
-                "Remove insults, profanity, mockery, and personal attacks."
-            )
-            lines.append(
-                "Do not reverse the sentiment or turn criticism into praise."
-            )
-        }
-
-        if shape.appliesProfessionalRewrite {
-            lines.append(
-                "Rewrite it to sound more professional and polished."
-            )
-        }
-
-        if shape.appliesShorterDirect {
-            lines.append(
-                "Rewrite it into a shorter, more direct version."
-            )
-            lines.append(
-                "Cut filler and redundancy while preserving the key point."
-            )
-        }
-
-        if let formatInstruction = shape.format {
-            lines.append(contentsOf: formatInstructionLines(for: formatInstruction))
-        }
-
-        return lines
-    }
-
-    private static func formatInstructionLines(for formatInstruction: FormatInstruction) -> [String] {
-        switch formatInstruction {
-        case .bulletList(let requestedCount):
-            let listLine: String
-            if let requestedCount {
-                listLine = "Rewrite it as \(requestedCount) short bullet points."
-            } else {
-                listLine = "Rewrite it as a concise bullet list."
-            }
-
-            return [
-                listLine,
-                "Each bullet should contain one concrete point from the source text.",
-            ]
-        case .actionItemList:
-            return [
-                "Convert it into a clean action-item list.",
-                "Every line should begin with a clear imperative action verb.",
-                "Only include actions that are still open or need follow-up.",
-                "Do not include completed, resolved, cleared, already-done, informational, or explicitly excluded items as action items.",
-                "If the source says not to list something as open, omit that item entirely.",
-            ]
-        case .slackUpdate:
-            return [
-                "Rewrite it as a short Slack-ready update.",
-                "Keep it concise, natural, and professional.",
-            ]
-        case .oneSentence:
-            return [
-                "Condense it into one direct sentence.",
-            ]
-        }
-    }
-
-    private static func finalOutputInstruction(
-        for shape: ComposedSingleSourceRequestShape
-    ) -> String {
-        switch shape.format {
-        case .bulletList:
-            return "Return only the bullet list."
-        case .actionItemList:
-            return "Return only the final list."
-        case .slackUpdate:
-            return "Return only the Slack message."
-        case .oneSentence:
-            return "Return exactly one sentence."
-        case nil:
-            return "Return only the transformed text."
-        }
+        lines.append(contentsOf: capturedContextGroundingLines)
+        lines.append("Apply the request directly to the text it refers to. Preserve concrete facts unless the user asks to change them.")
+        lines.append("Return only the requested result, with no preamble, labels, or commentary about the sections.")
+        return lines.joined(separator: "\n")
     }
 
     private static func composedSingleSourceRequestShape(

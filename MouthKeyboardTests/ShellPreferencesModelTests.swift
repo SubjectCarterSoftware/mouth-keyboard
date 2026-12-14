@@ -18,21 +18,25 @@ final class ShellPreferencesModelTests: XCTestCase {
         XCTAssertEqual(preferences.launchAtLogin, SMAppService.mainApp.status == .enabled)
     }
 
-    // MARK: - rewriteModelTier tests (Phase 3)
+    // MARK: - assistantCLIConfig tests
 
-    func testRewriteModelTierDefaultsToStandard2B() {
+    func testAssistantCLIConfigDefaultsToAnInstalledCLIWithNoAccess() {
         let (_, preferences) = makePreferences()
-        XCTAssertEqual(preferences.rewriteModelTier, .standard2B)
+        XCTAssertEqual(preferences.assistantCLIConfig.access, .none)
+        XCTAssertNil(preferences.assistantCLIConfig.customCommand)
+        XCTAssertEqual(preferences.assistantCLIConfig.effort, "low")
     }
 
-    func testLegacyRewriteTierMigrationKeepsBuiltInSelection() {
+    func testLegacyModelAndCloudPreferencesAreRemovedOnLoad() {
         let (defaults, _) = makePreferences()
-        defaults.set(RewriteModelTier.high9B.rawValue, forKey: ShellPreferences.Keys.rewriteModelTier)
+        defaults.set("high9B", forKey: "rewriteModelTier")
+        defaults.set(Data("cloud".utf8), forKey: "cloudLLMConfig")
         defaults.set(Data("legacy-selection".utf8), forKey: "assistantModelSelection")
         defaults.set(Data("legacy-models".utf8), forKey: "customAssistantModels")
 
-        let preferences = ShellPreferences(userDefaults: defaults)
-        XCTAssertEqual(preferences.rewriteModelTier, .high9B)
+        _ = ShellPreferences(userDefaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "rewriteModelTier"))
+        XCTAssertNil(defaults.object(forKey: "cloudLLMConfig"))
         XCTAssertNil(defaults.object(forKey: "assistantModelSelection"))
         XCTAssertNil(defaults.object(forKey: "customAssistantModels"))
     }
@@ -515,7 +519,7 @@ final class ShellPreferencesModelTests: XCTestCase {
         let (_, preferences) = makePreferences()
         XCTAssertEqual(
             preferences.rewriteSystemPromptPrefix,
-            LocalRewriteService.defaultAssistantSystemPromptTemplate
+            AssistantPrompts.defaultAssistantSystemPromptTemplate
         )
     }
 
@@ -534,14 +538,14 @@ final class ShellPreferencesModelTests: XCTestCase {
         let preferences = ShellPreferences(userDefaults: defaults)
         XCTAssertEqual(
             preferences.rewriteSystemPromptPrefix,
-            LocalRewriteService.defaultAssistantSystemPromptTemplate
+            AssistantPrompts.defaultAssistantSystemPromptTemplate
         )
     }
 
     func testLegacyStoredRewritePromptPrefixMigratesToAssistantDefault() {
         let (defaults, _) = makePreferences()
         defaults.set(
-            LocalRewriteService.legacyDefaultRewritePromptPrefix,
+            AssistantPrompts.legacyDefaultRewritePromptPrefix,
             forKey: ShellPreferences.Keys.rewriteSystemPromptPrefix
         )
 
@@ -549,11 +553,11 @@ final class ShellPreferencesModelTests: XCTestCase {
 
         XCTAssertEqual(
             preferences.rewriteSystemPromptPrefix,
-            LocalRewriteService.defaultAssistantSystemPromptTemplate
+            AssistantPrompts.defaultAssistantSystemPromptTemplate
         )
         XCTAssertEqual(
             defaults.string(forKey: ShellPreferences.Keys.rewriteSystemPromptPrefix),
-            LocalRewriteService.defaultAssistantSystemPromptTemplate
+            AssistantPrompts.defaultAssistantSystemPromptTemplate
         )
     }
 
@@ -575,25 +579,38 @@ final class ShellPreferencesModelTests: XCTestCase {
         XCTAssertEqual(preferences2.holdShortcutModifiers, NSEvent.ModifierFlags.control.rawValue)
     }
 
-    func testRewriteModelTierPersistsRoundTrip() {
+    func testAssistantCLIConfigPersistsRoundTrip() {
         let (defaults, preferences) = makePreferences()
-        preferences.rewriteModelTier = .high9B
+        preferences.assistantCLIConfig = AssistantCLIConfig(
+            cli: .codex,
+            model: "gpt-6-luna",
+            effort: "low",
+            access: .readOnly,
+            customCommand: "my-wrapper"
+        )
 
         let preferences2 = ShellPreferences(userDefaults: defaults)
-        XCTAssertEqual(preferences2.rewriteModelTier, .high9B)
+        XCTAssertEqual(preferences2.assistantCLIConfig.cli, .codex)
+        XCTAssertEqual(preferences2.assistantCLIConfig.model, "gpt-6-luna")
+        XCTAssertEqual(preferences2.assistantCLIConfig.access, .readOnly)
+        XCTAssertEqual(preferences2.assistantCLIConfig.customCommand, "my-wrapper")
     }
 
-    func testLegacyLargeTurboWhisperPreferenceMigratesToMedium() {
-        let (defaults, _) = makePreferences()
-        defaults.set(WhisperModelChoice.legacyLargeTurboRawValue, forKey: ShellPreferences.Keys.whisperModel)
+    func testLegacyWhisperPreferencesMigrateToParakeet() {
+        for legacy in ["base.en", "small.en", "medium.en", "large-v3-turbo"] {
+            let (defaults, _) = makePreferences()
+            // The persisted key predates the engine-neutral rename and must stay stable.
+            defaults.set(legacy, forKey: "whisperModel")
 
-        let preferences = ShellPreferences(userDefaults: defaults)
+            let preferences = ShellPreferences(userDefaults: defaults)
 
-        XCTAssertEqual(preferences.whisperModel, .mediumEN)
-        XCTAssertEqual(
-            defaults.string(forKey: ShellPreferences.Keys.whisperModel),
-            WhisperModelChoice.mediumEN.rawValue
-        )
+            XCTAssertEqual(preferences.transcriptionModel, .parakeetV2, legacy)
+            XCTAssertEqual(
+                defaults.string(forKey: "whisperModel"),
+                TranscriptionModelChoice.parakeetV2.rawValue,
+                legacy
+            )
+        }
     }
 
     func testOnboardingPresentsWhenBuildIdentifierChanges() {

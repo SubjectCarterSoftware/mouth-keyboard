@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import MLXLMCommon
 import XCTest
 @testable import MouthKeyboard
 
@@ -134,26 +133,6 @@ final class ActivationStoreTests: XCTestCase {
         XCTAssertEqual(store.state, .recording)
     }
 
-    func testArmStartsRewriteModelWarmupForSelectedTier() async throws {
-        let defaults = UserDefaults(suiteName: "ActivationStoreTests.RewriteWarmup.\(UUID().uuidString)") ?? .standard
-        let preferences = ShellPreferences(userDefaults: defaults)
-        preferences.rewriteModelTier = .high9B
-        let mockRewriter = MockRewriter(result: .success("unused"))
-        let store = makeStore(
-            permissionsAuthorized: true,
-            localRewriter: mockRewriter,
-            preferences: preferences
-        )
-
-        store.arm()
-        try await Task.sleep(nanoseconds: 100_000_000)
-
-        XCTAssertEqual(store.state, .recording)
-        XCTAssertEqual(mockRewriter.setTierCalls, [.high9B])
-        XCTAssertEqual(mockRewriter.cancelScheduledUnloadCallCount, 1)
-        XCTAssertEqual(mockRewriter.prewarmCallCount, 1)
-    }
-
     func testStopTransitionsToIdle() {
         let store = makeStore(permissionsAuthorized: true)
         store.arm()
@@ -229,14 +208,14 @@ final class ActivationStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         defaults.removePersistentDomain(forName: suiteName)
         let preferences = ShellPreferences(userDefaults: defaults)
-        preferences.whisperModel = .baseEN
+        preferences.transcriptionModel = .parakeetV2
 
-        let transcriber = CapturingWhisperTranscriber(resultText: "test")
+        let transcriber = CapturingTranscriber(resultText: "test")
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: transcriber,
-            whisperModelLoadState: StubWhisperModelLoadState(phase: .ready(model: .baseEN)),
-            bufferAccumulator: FixedWhisperSamplesAccumulator(samples: [0.2, 0.1, -0.1, 0.0]),
+            transcriptionModelLoadState: StubTranscriptionModelLoadState(phase: .ready(model: .parakeetV2)),
+            bufferAccumulator: FixedTranscriptionSamplesAccumulator(samples: [0.2, 0.1, -0.1, 0.0]),
             preferences: preferences
         )
 
@@ -299,16 +278,16 @@ final class ActivationStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         defaults.removePersistentDomain(forName: suiteName)
         let preferences = ShellPreferences(userDefaults: defaults)
-        preferences.whisperModel = .smallEN
+        preferences.transcriptionModel = .parakeetV2
 
-        let loadState = StubWhisperModelLoadState()
+        let loadState = StubTranscriptionModelLoadState(phase: .idle)
         let store = makeStore(
             permissionsAuthorized: true,
-            transcriber: DelayedPrepareWhisperTranscriber(
+            transcriber: DelayedPrepareTranscriber(
                 prepareDelayNanoseconds: 300_000_000,
                 result: .success("Hello world")
             ),
-            whisperModelLoadState: loadState,
+            transcriptionModelLoadState: loadState,
             preferences: preferences
         )
 
@@ -317,17 +296,17 @@ final class ActivationStoreTests: XCTestCase {
         XCTAssertEqual(store.state, .processing)
 
         try await Task.sleep(nanoseconds: 50_000_000)
-        loadState.phase = .downloading(model: .smallEN, progress: 0.42)
+        loadState.phase = .downloading(model: .parakeetV2, progress: 0.42)
         try await Task.sleep(nanoseconds: 50_000_000)
 
         guard case .modelDownloading(let model, let progress) = store.state else {
             XCTFail("Expected model-download progress state, got \(store.state)")
             return
         }
-        XCTAssertEqual(model, .smallEN)
-        XCTAssertEqual(progress, 0.42, accuracy: 0.001)
+        XCTAssertEqual(model, .parakeetV2)
+        XCTAssertEqual(try XCTUnwrap(progress), 0.42, accuracy: 0.001)
 
-        loadState.phase = .ready(model: .smallEN)
+        loadState.phase = .ready(model: .parakeetV2)
         await waitUntil { store.state.isTerminal }
 
         XCTAssertEqual(store.lastTranscription, "Hello world")
@@ -343,16 +322,16 @@ final class ActivationStoreTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         defaults.removePersistentDomain(forName: suiteName)
         let preferences = ShellPreferences(userDefaults: defaults)
-        preferences.whisperModel = .mediumEN
+        preferences.transcriptionModel = .parakeetV2
 
-        let loadState = StubWhisperModelLoadState()
+        let loadState = StubTranscriptionModelLoadState(phase: .idle)
         let store = makeStore(
             permissionsAuthorized: true,
-            transcriber: DelayedPrepareWhisperTranscriber(
+            transcriber: DelayedPrepareTranscriber(
                 prepareDelayNanoseconds: 500_000_000,
                 result: .success("unused")
             ),
-            whisperModelLoadState: loadState,
+            transcriptionModelLoadState: loadState,
             preferences: preferences
         )
 
@@ -360,7 +339,7 @@ final class ActivationStoreTests: XCTestCase {
         store.finish()
         try await Task.sleep(nanoseconds: 50_000_000)
 
-        loadState.phase = .downloading(model: .mediumEN, progress: 0.25)
+        loadState.phase = .downloading(model: .parakeetV2, progress: 0.25)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertTrue(store.state.isModelDownloading)
 
@@ -405,11 +384,11 @@ final class ActivationStoreTests: XCTestCase {
     }
 
     func testFinishWaitsForAudioCaptureFinalizationBeforeTranscribing() async throws {
-        let transcriber = FinalizationAwareWhisperTranscriber(resultText: "tail kept")
+        let transcriber = FinalizationAwareTranscriber(resultText: "tail kept")
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: transcriber,
-            bufferAccumulator: FixedWhisperSamplesAccumulator(samples: [0.2, 0.1, -0.1, 0.0])
+            bufferAccumulator: FixedTranscriptionSamplesAccumulator(samples: [0.2, 0.1, -0.1, 0.0])
         )
         var finalized = false
         transcriber.didFinalizeAudioCapture = { finalized }
@@ -524,7 +503,7 @@ final class ActivationStoreTests: XCTestCase {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("buddy Please schedule a meeting for Friday convert to email")
             ),
-            localRewriter: DelayedRewriter(
+            rewriter: DelayedRewriter(
                 delayNanoseconds: 300_000_000,
                 result: .success("Converted output")
             ),
@@ -570,7 +549,7 @@ final class ActivationStoreTests: XCTestCase {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("buddy Please schedule a meeting for Friday convert to email")
             ),
-            localRewriter: MockRewriter(result: .failure(RewriteError.generationFailed)),
+            rewriter: MockRewriter(result: .failure(RewriteError.cliFailed(.claudeCode, exitCode: 1, detail: "stub failure"))),
             clipboard: mockClipboard,
             pasteService: pasteStub,
             preferences: preferences
@@ -656,7 +635,7 @@ final class ActivationStoreTests: XCTestCase {
         let mockRewriter = MockRewriter(result: .success("unused"))
         let store = makeStore(
             permissionsAuthorized: true,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard
         )
         store.arm()
@@ -668,45 +647,13 @@ final class ActivationStoreTests: XCTestCase {
         XCTAssertEqual(store.state, .idle)
         XCTAssertNil(store.recoveryFeedback)
         XCTAssertNil(mockClipboard.lastWrittenText)
-        XCTAssertEqual(
-            mockRewriter.scheduledIdleUnloadDurations.last,
-            LocalRewriteService.idleUnloadDelayNanoseconds
-        )
-    }
-
-    func testSuccessfulPassthroughSessionSchedulesRewriteModelIdleUnloadAfterReturningToIdle() async throws {
-        let mockRewriter = MockRewriter(result: .success("unused"))
-        let store = makeStore(
-            permissionsAuthorized: true,
-            transcriber: ActivationStoreMockTranscriber(result: .success("Hello world")),
-            localRewriter: mockRewriter
-        )
-
-        store.arm()
-        store.finish()
-        let reachedSuccess = try await waitUntil(timeoutNanoseconds: 2_000_000_000) {
-            await MainActor.run { store.state.isSuccess }
-        }
-
-        XCTAssertTrue(reachedSuccess)
-        store.dismissCurrentSuccess()
-        let scheduledIdleUnload = try await waitUntil(timeoutNanoseconds: 500_000_000) {
-            !mockRewriter.scheduledIdleUnloadDurations.isEmpty
-        }
-
-        XCTAssertEqual(store.state, .idle)
-        XCTAssertTrue(scheduledIdleUnload)
-        XCTAssertEqual(
-            mockRewriter.scheduledIdleUnloadDurations.last,
-            LocalRewriteService.idleUnloadDelayNanoseconds
-        )
     }
 
     func testCancelDuringProcessingSuppressesLateSuccessPublication() async throws {
         let mockClipboard = ActivationStoreMockClipboard()
         let store = makeStore(
             permissionsAuthorized: true,
-            transcriber: DelayedWhisperTranscriber(delayNanoseconds: 300_000_000, result: .success("late result")),
+            transcriber: DelayedTranscriber(delayNanoseconds: 300_000_000, result: .success("late result")),
             clipboard: mockClipboard
         )
         store.arm()
@@ -733,7 +680,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: delayedRewriter,
+            rewriter: delayedRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -760,7 +707,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: MockRewriter(result: .success("Refined output")),
+            rewriter: MockRewriter(result: .success("Refined output")),
             clipboard: mockClipboard
         )
 
@@ -795,7 +742,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: delayedRewriter,
+            rewriter: delayedRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -846,7 +793,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: MockRewriter(result: .success("Refined output")),
+            rewriter: MockRewriter(result: .success("Refined output")),
             clipboard: mockClipboard
         )
 
@@ -953,7 +900,7 @@ final class ActivationStoreTests: XCTestCase {
         let mockClipboard = ActivationStoreMockClipboard()
         let store = makeStore(
             permissionsAuthorized: true,
-            transcriber: DelayedWhisperTranscriber(delayNanoseconds: 300_000_000, result: .success("late result")),
+            transcriber: DelayedTranscriber(delayNanoseconds: 300_000_000, result: .success("late result")),
             clipboard: mockClipboard
         )
         store.arm()
@@ -1014,7 +961,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: ActivationStoreMockTranscriber(result: .success("buddy make this formal")),
-            localRewriter: MockRewriter(result: .success("Converted output")),
+            rewriter: MockRewriter(result: .success("Converted output")),
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1038,7 +985,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: ActivationStoreMockTranscriber(result: .success("buddy make this formal")),
-            localRewriter: MockRewriter(result: .success("Converted output")),
+            rewriter: MockRewriter(result: .success("Converted output")),
             clipboard: ActivationStoreMockClipboard(),
             preferences: preferences
         )
@@ -1290,7 +1237,7 @@ final class ActivationStoreTests: XCTestCase {
     func test_arm_while_processing_is_ignored() async throws {
         let store = makeStore(
             permissionsAuthorized: true,
-            transcriber: DelayedWhisperTranscriber(delayNanoseconds: 500_000_000)
+            transcriber: DelayedTranscriber(delayNanoseconds: 500_000_000)
         )
         store.arm()
         store.finish()
@@ -1419,7 +1366,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard
         )
         store.arm()
@@ -1446,7 +1393,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: transcriber,
-            localRewriter: rewriter,
+            rewriter: rewriter,
             dateProvider: { now }
         )
 
@@ -1481,7 +1428,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: ActivationStoreMockClipboard(),
             preferences: preferences
         )
@@ -1497,12 +1444,12 @@ final class ActivationStoreTests: XCTestCase {
     func test_finalize_rewrite_failure_surfaces_model_error_not_silent_success() async throws {
         let transcript = "team update buddy make this concise and direct"
         let mockTranscriber = ActivationStoreMockTranscriber(result: .success(transcript))
-        let mockRewriter = MockRewriter(result: .failure(RewriteError.generationFailed))
+        let mockRewriter = MockRewriter(result: .failure(RewriteError.cliFailed(.claudeCode, exitCode: 1, detail: "stub failure")))
         let mockClipboard = ActivationStoreMockClipboard()
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard
         )
         store.arm()
@@ -1581,7 +1528,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: ActivationStoreMockClipboard(),
             preferences: preferences
         )
@@ -1593,7 +1540,7 @@ final class ActivationStoreTests: XCTestCase {
         XCTAssertEqual(mockRewriter.lastGeneratePrompt, "helios Please schedule a meeting convert to email")
         XCTAssertEqual(
             mockRewriter.lastGenerateSystemPrompt,
-            LocalRewriteService.resolveAssistantSystemPrompt(
+            AssistantPrompts.resolveAssistantSystemPrompt(
                 promptTemplate: preferences.rewriteSystemPromptPrefix,
                 assistantName: "Helios"
             )
@@ -1614,7 +1561,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1627,7 +1574,7 @@ final class ActivationStoreTests: XCTestCase {
         XCTAssertEqual(mockRewriter.lastGeneratePrompt, transcript)
         XCTAssertEqual(
             mockRewriter.lastGenerateSystemPrompt,
-            LocalRewriteService.resolveAssistantSystemPrompt(
+            AssistantPrompts.resolveAssistantSystemPrompt(
                 promptTemplate: preferences.rewriteSystemPromptPrefix,
                 assistantName: "Atlas"
             )
@@ -1646,7 +1593,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1676,7 +1623,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1707,7 +1654,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1732,7 +1679,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1764,7 +1711,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1791,7 +1738,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1804,37 +1751,6 @@ final class ActivationStoreTests: XCTestCase {
         XCTAssertEqual(mockRewriter.generateCallCount, 1)
         XCTAssertEqual(mockRewriter.lastGeneratePrompt?.hasPrefix(transcript), true)
         XCTAssertEqual(mockClipboard.lastWrittenText, "Assistant output")
-    }
-
-    func test_finalize_triggered_assistantPromptRejectsInputBeyondDynamicLimit() async throws {
-        let preferences = makePreferencesWithTriggerStore()
-        preferences.setCustomTrigger(primary: "Atlas")
-        try await Task.sleep(nanoseconds: 80_000_000)
-
-        // RewriteModelLimits caps input at the 32k-token practical ceiling, which
-        // converts to roughly 23k words. 30k words is reliably over that on any
-        // supported machine.
-        let longBody = repeatedWords(30_000)
-        let transcript = "\(longBody) atlas rewrite this as a concise executive update"
-        let mockTranscriber = ActivationStoreMockTranscriber(result: .success(transcript))
-        let mockRewriter = MockRewriter(result: .success("Should not be called"))
-        let mockClipboard = ActivationStoreMockClipboard()
-        let store = makeStore(
-            permissionsAuthorized: true,
-            transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
-            clipboard: mockClipboard,
-            preferences: preferences
-        )
-
-        store.arm()
-        store.finish()
-        let reachedFailure = try await waitForFailure(of: store, reason: .wordLimitExceeded)
-
-        XCTAssertTrue(reachedFailure)
-        XCTAssertEqual(store.state, .failure(reason: .wordLimitExceeded))
-        XCTAssertEqual(mockClipboard.lastWrittenText, transcript)
-        XCTAssertEqual(mockRewriter.generateCallCount, 0)
     }
 
     // MARK: - External text routing tests
@@ -1875,12 +1791,12 @@ final class ActivationStoreTests: XCTestCase {
 
         let transcript = "atlas please send this update to the team convert to slack"
         let mockTranscriber = ActivationStoreMockTranscriber(result: .success(transcript))
-        let mockRewriter = MockRewriter(result: .failure(RewriteError.generationFailed))
+        let mockRewriter = MockRewriter(result: .failure(RewriteError.cliFailed(.claudeCode, exitCode: 1, detail: "stub failure")))
         let mockClipboard = ActivationStoreMockClipboard()
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1909,12 +1825,12 @@ final class ActivationStoreTests: XCTestCase {
 
         let transcript = "weekly update on launch metrics atlas make this casual and concise"
         let mockTranscriber = ActivationStoreMockTranscriber(result: .success(transcript))
-        let mockRewriter = MockRewriter(result: .failure(RewriteError.generationFailed))
+        let mockRewriter = MockRewriter(result: .failure(RewriteError.cliFailed(.claudeCode, exitCode: 1, detail: "stub failure")))
         let mockClipboard = ActivationStoreMockClipboard()
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1960,7 +1876,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -1994,7 +1910,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -2020,7 +1936,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: mockTranscriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             clipboard: mockClipboard,
             preferences: preferences
         )
@@ -2091,7 +2007,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: transcriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             preferences: preferences
         )
 
@@ -2119,7 +2035,11 @@ final class ActivationStoreTests: XCTestCase {
             secondPrompt.contains("<prior_conversation>"),
             "Prompt after dismiss must NOT carry prior conversation. Prompt:\n\(secondPrompt)"
         )
-        XCTAssertEqual(secondPrompt, secondTranscript)
+        // The earlier dictation is just another captured source now; the prior
+        // assistant output is never carried over.
+        XCTAssertTrue(secondPrompt.hasPrefix("User request:\n\(secondTranscript)"))
+        XCTAssertTrue(secondPrompt.contains("Previous dictation:\n\(firstTranscript)"))
+        XCTAssertFalse(secondPrompt.contains("Slack output"))
     }
 
     /// Appending from success must start a clean session with no prior conversation.
@@ -2143,7 +2063,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: transcriber,
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             preferences: preferences
         )
 
@@ -2187,7 +2107,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: ActivationStoreMockTranscriber(result: .success(transcript)),
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             preferences: preferences
         )
 
@@ -2204,8 +2124,8 @@ final class ActivationStoreTests: XCTestCase {
     func test_assistantNotePhrase_savesRewrittenOutput() async throws {
         let preferences = makePreferencesWithConfiguredNoteDestination()
         let noteCaptureService = StubNoteCaptureService()
-        let localRewriter = MockRewriter(result: .success("- first\n- second"))
-        localRewriter.queuedGenerateResults = [
+        let rewriter = MockRewriter(result: .success("- first\n- second"))
+        rewriter.queuedGenerateResults = [
             .success("- first\n- second"),
             .success("Bullet summary")
         ]
@@ -2214,7 +2134,7 @@ final class ActivationStoreTests: XCTestCase {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("Buddy make a note of this turn this into bullet points")
             ),
-            localRewriter: localRewriter,
+            rewriter: rewriter,
             noteCaptureService: noteCaptureService,
             preferences: preferences
         )
@@ -2238,7 +2158,7 @@ final class ActivationStoreTests: XCTestCase {
         XCTAssertEqual(noteCaptureService.savedConfigurations.first, preferences.assistantNoteConfiguration)
     }
 
-    func test_assistantNotePhrase_savesReferencedSelectedTextInNote() async throws {
+    func test_assistantNotePhrase_doesNotPersistCapturedSourcesInNote() async throws {
         let preferences = makePreferencesWithConfiguredNoteDestination()
         let noteCaptureService = StubNoteCaptureService()
         let clipboard = ActivationStoreMockClipboard()
@@ -2249,8 +2169,8 @@ final class ActivationStoreTests: XCTestCase {
                 .dispatched("hey thanks for the quick reply"),
             ]
         )
-        let localRewriter = MockRewriter(result: .success("Thank you for the quick reply."))
-        localRewriter.queuedGenerateResults = [
+        let rewriter = MockRewriter(result: .success("Thank you for the quick reply."))
+        rewriter.queuedGenerateResults = [
             .success("Thank you for the quick reply."),
             .success("Selected text cleanup")
         ]
@@ -2260,8 +2180,7 @@ final class ActivationStoreTests: XCTestCase {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("Buddy make a note of this make the selected text more professional")
             ),
-            localRewriter: localRewriter,
-            contextRouter: ScriptedContextRouter(modes: [.selectedText]),
+            rewriter: rewriter,
             noteCaptureService: noteCaptureService,
             clipboard: clipboard,
             pasteService: pasteService,
@@ -2279,12 +2198,6 @@ final class ActivationStoreTests: XCTestCase {
                 NoteCaptureContent(
                     title: "Selected text cleanup",
                     rawTranscription: "Buddy make a note of this make the selected text more professional",
-                    referencedContexts: [
-                        NoteCaptureReferencedContext(
-                            title: "Selected text",
-                            content: "hey thanks for the quick reply"
-                        )
-                    ],
                     assistantOutput: "Thank you for the quick reply."
                 )
             ]
@@ -2366,7 +2279,7 @@ final class ActivationStoreTests: XCTestCase {
         let noteCaptureService = StubNoteCaptureService()
         let store = makeStore(
             permissionsAuthorized: true,
-            transcriber: DelayedWhisperTranscriber(
+            transcriber: DelayedTranscriber(
                 delayNanoseconds: 250_000_000,
                 result: .success("plain transcript")
             ),
@@ -2395,7 +2308,7 @@ final class ActivationStoreTests: XCTestCase {
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: ActivationStoreMockTranscriber(result: .success("Buddy draft a quick status update")),
-            localRewriter: DelayedRewriter(
+            rewriter: DelayedRewriter(
                 delayNanoseconds: 250_000_000,
                 result: .success("Here is the cleaned status update.")
             ),
@@ -2421,15 +2334,15 @@ final class ActivationStoreTests: XCTestCase {
     func test_manualSaveCurrentSuccessResultAsNote_savesAssistantOutputWithoutAutomaticNotePhrase() async throws {
         let preferences = makePreferencesWithConfiguredNoteDestination()
         let noteCaptureService = StubNoteCaptureService()
-        let localRewriter = MockRewriter(result: .success("Here is the cleaned status update."))
-        localRewriter.queuedGenerateResults = [
+        let rewriter = MockRewriter(result: .success("Here is the cleaned status update."))
+        rewriter.queuedGenerateResults = [
             .success("Here is the cleaned status update."),
             .success("Quick status update")
         ]
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: ActivationStoreMockTranscriber(result: .success("Buddy draft a quick status update")),
-            localRewriter: localRewriter,
+            rewriter: rewriter,
             noteCaptureService: noteCaptureService,
             preferences: preferences
         )
@@ -2515,7 +2428,7 @@ final class ActivationStoreTests: XCTestCase {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("Buddy make a note of this summarize the update")
             ),
-            localRewriter: MockRewriter(result: .failure(RewriteError.modelLoadFailed)),
+            rewriter: MockRewriter(result: .failure(RewriteError.cliNotInstalled(.claudeCode))),
             noteCaptureService: noteCaptureService,
             preferences: preferences
         )
@@ -2544,7 +2457,7 @@ final class ActivationStoreTests: XCTestCase {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("Buddy make a note of this summarize the update")
             ),
-            localRewriter: DelayedRewriter(
+            rewriter: DelayedRewriter(
                 delayNanoseconds: 250_000_000,
                 result: .success("Summary output")
             ),
@@ -2617,7 +2530,7 @@ final class ActivationStoreTests: XCTestCase {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("Buddy rewrite this professionally")
             ),
-            localRewriter: MockRewriter(result: .success("Professional rewrite")),
+            rewriter: MockRewriter(result: .success("Professional rewrite")),
             historyCaptureService: historyCaptureService,
             preferences: preferences
         )
@@ -2667,10 +2580,9 @@ final class ActivationStoreTests: XCTestCase {
     private func makeStore(
         permissionsAuthorized: Bool,
         postEventAuthorized: Bool = false,
-        transcriber: (any WhisperTranscribing)? = nil,
-        localRewriter: (any Rewriting)? = nil,
-        contextRouter: (any AssistantContextRouting)? = nil,
-        whisperModelLoadState: (any WhisperModelLoadStateProviding)? = nil,
+        transcriber: (any SpeechTranscribing)? = nil,
+        rewriter: (any Rewriting)? = nil,
+        transcriptionModelLoadState: (any TranscriptionModelLoadStateProviding)? = nil,
         noteCaptureService: (any NoteCapturing)? = nil,
         historyCaptureService: (any HistoryCapturing)? = nil,
         clipboard: ClipboardService? = nil,
@@ -2694,10 +2606,9 @@ final class ActivationStoreTests: XCTestCase {
                 permissionsAuthorized: permissionsAuthorized,
                 postEventAuthorized: postEventAuthorized
             ),
-            whisperModelLoadState: whisperModelLoadState ?? StubWhisperModelLoadState(),
-            whisperService: transcriber ?? ActivationStoreMockTranscriber(result: .success("")),
-            localRewriteService: localRewriter ?? MockRewriter(result: .failure(RewriteError.cancelled)),
-            contextRouter: contextRouter ?? NoContextRouter(),
+            transcriptionModelLoadState: transcriptionModelLoadState ?? StubTranscriptionModelLoadState(),
+            transcriptionService: transcriber ?? ActivationStoreMockTranscriber(result: .success("")),
+            rewriteService: rewriter ?? MockRewriter(result: .failure(RewriteError.cancelled)),
             noteCaptureService: noteCaptureService ?? StubNoteCaptureService(),
             historyCaptureService: historyCaptureService ?? StubHistoryCaptureService(),
             clipboardService: clipboard ?? ActivationStoreMockClipboard(),
@@ -2838,466 +2749,166 @@ final class ActivationStoreTests: XCTestCase {
 
 extension ActivationStoreTests {
 
-    func test_route_noneTarget_producesDirectAssistantPrompt() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, write me a thank-you note for the team dinner",
-            selectedText: "Some selected text",
-            clipboardText: "Some clipboard text",
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .none,
-                decisionSource: .modelClassifier
-            )
-        )
+    // MARK: - Assistant requests: one call, every available source included
 
-        XCTAssertEqual(body, "Buddy, write me a thank-you note for the team dinner")
-        XCTAssertFalse(body.contains("selected context provided below:"))
-        XCTAssertFalse(body.contains("copied context provided below:"))
-        XCTAssertFalse(body.contains("transcript context provided below:"))
-    }
-
-    func test_route_selectedTextTarget_wrapsUserRequestAndSourceContext() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, make what's selected more professional",
-            selectedText: "hey thanks for the food it was rly good",
-            clipboardText: "Some clipboard text",
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .selectedText,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertEqual(
-            body,
-            """
-            User request:
-            Buddy, make what's selected more professional
-
-            Use the selected context provided below as the exact text to transform.
-            Apply the user request directly to that text itself.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Rewrite it to sound more professional and polished.
-            Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-            Do not invent new information, describe the change, or return the source text unchanged.
-            Return only the transformed text.
-
-            selected context provided below:
-            "hey thanks for the food it was rly good"
-            """
-        )
-        XCTAssertFalse(body.contains("Some clipboard text"))
-        XCTAssertFalse(body.contains("copied context provided below:"))
-    }
-
-    func test_route_clipboardTarget_wrapsUserRequestAndSourceContext() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, format what I copied",
-            selectedText: nil,
-            clipboardText: "Meeting notes from tuesday: action items - follow up with design team, update roadmap",
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .clipboard,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertTrue(body.contains("User request:\nBuddy, format what I copied"))
-        XCTAssertTrue(body.contains("Use the copied context provided below as the exact text to transform."))
-        XCTAssertTrue(body.contains("Apply the user request directly to that text itself."))
-        XCTAssertTrue(body.contains("Preserve concrete facts unless the user asks to change them."))
-        XCTAssertTrue(body.contains("Do not describe the change or return the source text unchanged."))
-        XCTAssertTrue(body.contains("Return only the transformed text."))
-        XCTAssertTrue(body.contains("copied context provided below:\n\"Meeting notes from tuesday: action items - follow up with design team, update roadmap\""))
-        XCTAssertFalse(body.contains("selected text"))
-    }
-
-    func test_route_lastTranscriptionTarget_wrapsUserRequestAndSourceContext() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, can you fix my last transcription",
-            selectedText: nil,
-            clipboardText: nil,
-            lastTranscription: "i went too the store and buyed some groceries",
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .lastTranscription,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertTrue(body.contains("User request:\nBuddy, can you fix my last transcription"))
-        XCTAssertTrue(body.contains("Use the transcript context provided below as the exact text to transform."))
-        XCTAssertTrue(body.contains("Apply the user request directly to that text itself."))
-        XCTAssertTrue(body.contains("Preserve concrete facts unless the user asks to change them."))
-        XCTAssertTrue(body.contains("Do not describe the change or return the source text unchanged."))
-        XCTAssertTrue(body.contains("Return only the transformed text."))
-        XCTAssertTrue(body.contains("transcript context provided below:\n\"i went too the store and buyed some groceries\""))
-        XCTAssertFalse(body.contains("selected context provided below:"))
-        XCTAssertFalse(body.contains("copied context provided below:"))
-    }
-
-    func test_route_selectedTextLanguageCleanup_usesDedicatedInstructionBlock() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, check the grammar in what's selected",
-            selectedText: "i went too the store and buyed some groceries",
-            clipboardText: nil,
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .selectedText,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertEqual(
-            body,
-            """
-            User request:
-            Buddy, check the grammar in what's selected
-
-            Use the selected context provided below as the exact text to transform.
-            Apply the user request directly to that text itself.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Correct grammar, spelling, punctuation, wording, and sentence clarity.
-            Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-            Do not invent new information, describe the change, or return the source text unchanged.
-            Return only the transformed text.
-
-            selected context provided below:
-            "i went too the store and buyed some groceries"
-            """
-        )
-    }
-
-    func test_route_selectedTextLanguageCleanupAndProfessionalRewrite_composeInstructions() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, check the grammar in what's selected and make it more professional",
-            selectedText: "i went too the store and buyed some groceries",
-            clipboardText: nil,
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .selectedText,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertEqual(
-            body,
-            """
-            User request:
-            Buddy, check the grammar in what's selected and make it more professional
-
-            Use the selected context provided below as the exact text to transform.
-            Apply the user request directly to that text itself.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Correct grammar, spelling, punctuation, wording, and sentence clarity.
-            Rewrite it to sound more professional and polished.
-            Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-            Do not invent new information, describe the change, or return the source text unchanged.
-            Return only the transformed text.
-
-            selected context provided below:
-            "i went too the store and buyed some groceries"
-            """
-        )
-    }
-
-    func test_route_lastTranscriptionToneSofteningAndShorterDirect_composeInstructions() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, make my last transcription nicer and shorter",
-            selectedText: nil,
-            clipboardText: nil,
-            lastTranscription: "this deck is a mess and we need to talk right now",
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .lastTranscription,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertEqual(
-            body,
-            """
-            User request:
-            Buddy, make my last transcription nicer and shorter
-
-            Use the transcript context provided below as the exact text to transform.
-            Apply the user request directly to that text itself.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Rewrite it so it becomes much kinder and more professional while still communicating the same point.
-            Keep the same core point, criticism, and urgency unless the user asks to change them.
-            Remove insults, profanity, mockery, and personal attacks.
-            Do not reverse the sentiment or turn criticism into praise.
-            Rewrite it into a shorter, more direct version.
-            Cut filler and redundancy while preserving the key point.
-            Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-            Do not invent new information, describe the change, or return the source text unchanged.
-            Return only the transformed text.
-
-            transcript context provided below:
-            "this deck is a mess and we need to talk right now"
-            """
-        )
-    }
-
-    func test_route_selectedTextFormatConflict_lastMentionWins() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, turn what's selected into bullets and then make it one sentence",
-            selectedText: "We need analytics validation, support notification, and product sign-off.",
-            clipboardText: nil,
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .selectedText,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertEqual(
-            body,
-            """
-            User request:
-            Buddy, turn what's selected into bullets and then make it one sentence
-
-            Use the selected context provided below as the exact text to transform.
-            Apply the user request directly to that text itself.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Condense it into one direct sentence.
-            Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-            Do not invent new information, describe the change, or return the source text unchanged.
-            Return exactly one sentence.
-
-            selected context provided below:
-            "We need analytics validation, support notification, and product sign-off."
-            """
-        )
-    }
-
-    func test_route_selectedTextFormatConflict_reverseOrderPrefersTrailingBullets() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, make what's selected one sentence and then turn it into three bullets",
-            selectedText: "We need analytics validation, support notification, and product sign-off.",
-            clipboardText: nil,
-            routingDecision: AssistantContextRoutingDecision(
-                targetMode: .selectedText,
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertEqual(
-            body,
-            """
-            User request:
-            Buddy, make what's selected one sentence and then turn it into three bullets
-
-            Use the selected context provided below as the exact text to transform.
-            Apply the user request directly to that text itself.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Rewrite it as 3 short bullet points.
-            Each bullet should contain one concrete point from the source text.
-            Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-            Do not invent new information, describe the change, or return the source text unchanged.
-            Return only the bullet list.
-
-            selected context provided below:
-            "We need analytics validation, support notification, and product sign-off."
-            """
-        )
-    }
-
-    func test_route_multipleDeterministicTargets_appendsAllMatchedSourcesInStableOrder() {
-        let body = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: "Buddy, compare what's selected with what I copied and my last transcription",
-            selectedText: "selected text content",
-            clipboardText: "clipboard content",
-            lastTranscription: "last transcription content",
-            routingDecision: AssistantContextRoutingDecision(
-                matchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .lastTranscription
-                    ),
-                    AssistantContextMatchedSource(
-                        targetMode: .clipboard
-                    ),
-                    AssistantContextMatchedSource(
-                        targetMode: .selectedText
-                    ),
-                ],
-                decisionSource: .modelClassifier
-            )
-        )
-
-        XCTAssertEqual(
-            body,
-            """
-            User request:
-            Buddy, compare what's selected with what I copied and my last transcription
-
-            Use the provided sections below as the source text for the user request above.
-            Apply the request directly to that source material.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Preserve concrete facts from each section unless the user asks to change them.
-            Rewrite, compare, merge, summarize, or combine the provided sections as needed.
-            Return only the final transformed result.
-
-            transcript context provided below:
-            "last transcription content"
-
-            copied context provided below:
-            "clipboard content"
-
-            selected context provided below:
-            "selected text content"
-            """
-        )
-    }
-
-    func test_externalTextRouter_explicitLastTranscriptionInjectsStoredTranscript() async throws {
+    /// Runs one assistant request, optionally after a prior raw dictation (which
+    /// becomes the "previous dictation" source), and returns the rewriter so the
+    /// test can inspect every generate call.
+    private func runAssistantRequest(
+        request: String,
+        priorDictation: String? = nil,
+        clipboardText: String? = nil,
+        selectedText: String? = nil,
+        clipboard providedClipboard: ActivationStoreMockClipboard? = nil
+    ) async throws -> MockRewriter {
         let preferences = makePreferencesWithTriggerStore()
         preferences.setCustomTrigger(primary: "Buddy")
         try await Task.sleep(nanoseconds: 80_000_000)
 
-        let firstTranscript = "Hey Sarah, these mock-ups are horrific. Did you even try?"
-        let secondTranscript = "buddy make my last transcription sound much more polite"
-        let transcriber = SequentialMockTranscriber(results: [
-            .success(firstTranscript),
-            .success(secondTranscript),
-        ])
-        let mockRewriter = MockRewriter(result: .success("Much more polite version"))
-        mockRewriter.queuedGenerateResults = [
-            .success("Much more polite version"),
-        ]
-        let store = makeStore(
-            permissionsAuthorized: true,
-            transcriber: transcriber,
-            localRewriter: mockRewriter,
-            contextRouter: ScriptedContextRouter(modes: [.lastTranscription]),
-            preferences: preferences
-        )
+        var transcripts: [ActivationStoreMockTranscriber.MockResult] = []
+        var copyResults: [StubSelectionCopyResult] = []
+        if let priorDictation {
+            transcripts.append(.success(priorDictation))
+            copyResults.append(contentsOf: [.unavailable, .unavailable])
+        }
+        transcripts.append(.success(request))
+        if let selectedText {
+            copyResults.append(contentsOf: [.dispatched(selectedText), .dispatched(selectedText)])
+        }
 
-        store.arm()
-        store.finish()
-        let firstSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(firstSucceeded)
-
-        store.arm()
-        store.finish()
-        let secondSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(secondSucceeded)
-
-        let finalPrompt = try XCTUnwrap(mockRewriter.generatePrompts.last)
-        XCTAssertTrue(
-            finalPrompt.contains("User request:\nbuddy make my last transcription sound much more polite")
-        )
-        XCTAssertTrue(finalPrompt.contains("Use the transcript context provided below as the exact text to transform."))
-        XCTAssertTrue(finalPrompt.contains("Apply the user request directly to that text itself."))
-        XCTAssertTrue(finalPrompt.contains("Rewrite it so it becomes much kinder and more professional while still communicating the same point."))
-        XCTAssertTrue(finalPrompt.contains("Keep the same core point, criticism, and urgency unless the user asks to change them."))
-        XCTAssertTrue(finalPrompt.contains("Remove insults, profanity, mockery, and personal attacks."))
-        XCTAssertTrue(finalPrompt.contains("Do not reverse the sentiment or turn criticism into praise."))
-        XCTAssertTrue(finalPrompt.contains("Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them."))
-        XCTAssertTrue(finalPrompt.contains("Do not invent new information, describe the change, or return the source text unchanged."))
-        XCTAssertTrue(finalPrompt.contains("Return only the transformed text."))
-        XCTAssertTrue(finalPrompt.contains("transcript context provided below:\n\"\(firstTranscript)\""))
-        XCTAssertEqual(mockRewriter.generateCallCount, 1)
-    }
-
-    func test_externalTextRouter_explicitMultiSourceInjectsAllMatchedSourcesInStableOrder() async throws {
-        let preferences = makePreferencesWithTriggerStore()
-        preferences.setCustomTrigger(primary: "Buddy")
-        try await Task.sleep(nanoseconds: 80_000_000)
-
-        let firstTranscript = "Please treat this as the prior transcription source."
-        let secondTranscript = "buddy combine my last transcription with what I copied and what's selected"
-        let transcriber = SequentialMockTranscriber(results: [
-            .success(firstTranscript),
-            .success(secondTranscript),
-        ])
-        let mockRewriter = MockRewriter(result: .success("Combined output"))
-        let mockClipboard = ActivationStoreMockClipboard()
-        mockClipboard.stubbedClipboardContent = "clipboard context"
-        let pasteStub = StubSelectionAwarePasteService(
-            clipboard: mockClipboard,
-            queuedCopyResults: [
-                .unavailable,
-                .unavailable,
-                .dispatched("initial selection"),
-                .dispatched("selected text context"),
-            ]
-        )
+        let rewriter = MockRewriter(result: .success("Assistant output"))
+        let clipboard = providedClipboard ?? ActivationStoreMockClipboard()
+        if providedClipboard == nil {
+            clipboard.stubbedClipboardContent = clipboardText
+        }
         let store = makeStore(
             permissionsAuthorized: true,
             postEventAuthorized: true,
-            transcriber: transcriber,
-            localRewriter: mockRewriter,
-            contextRouter: ScriptedContextRouter(
-                modes: [.lastTranscription, .clipboard, .selectedText]
+            transcriber: SequentialMockTranscriber(results: transcripts),
+            rewriter: rewriter,
+            clipboard: clipboard,
+            pasteService: StubSelectionAwarePasteService(
+                clipboard: clipboard,
+                queuedCopyResults: copyResults
             ),
-            clipboard: mockClipboard,
-            pasteService: pasteStub,
             preferences: preferences
         )
 
-        store.arm()
-        store.finish()
-        let firstSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(firstSucceeded)
-
-        store.arm()
-        store.finish()
-        let secondSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(secondSucceeded)
-
-        XCTAssertEqual(mockRewriter.generateCallCount, 1)
-        let finalPrompt = try XCTUnwrap(mockRewriter.generatePrompts.last)
-        XCTAssertEqual(
-            finalPrompt,
-            """
-            User request:
-            buddy combine my last transcription with what I copied and what's selected
-
-            Use the provided sections below as the source text for the user request above.
-            Apply the request directly to that source material.
-            The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-            Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-            Preserve concrete facts from each section unless the user asks to change them.
-            Rewrite, compare, merge, summarize, or combine the provided sections as needed.
-            Return only the final transformed result.
-
-            transcript context provided below:
-            "\(firstTranscript)"
-
-            copied context provided below:
-            "clipboard context"
-
-            selected context provided below:
-            "selected text context"
-            """
-        )
+        for _ in transcripts {
+            store.arm()
+            store.finish()
+            let succeeded = try await waitForSuccess(of: store)
+            XCTAssertTrue(succeeded)
+        }
+        return rewriter
     }
 
-    func test_externalTextRouter_possessiveSelectedTextRequestInjectsCapturedSelection() async throws {
+    func test_assistantRequest_allSourcesAvailable_makesOneCallWithEverySourceLabelled() async throws {
+        let request = "buddy make the third paragraph friendlier"
+        let rewriter = try await runAssistantRequest(
+            request: request,
+            priorDictation: "Please treat this as the prior dictation source.",
+            clipboardText: "clipboard context",
+            selectedText: "selected text context"
+        )
+
+        XCTAssertEqual(rewriter.generateCallCount, 1, "No separate routing call may precede the answer")
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertTrue(prompt.hasPrefix("User request:\n\(request)"))
+        XCTAssertTrue(prompt.contains("Selected text:\nselected text context"))
+        XCTAssertTrue(prompt.contains("Copied text (clipboard):\nclipboard context"))
+        XCTAssertTrue(prompt.contains("Previous dictation:\nPlease treat this as the prior dictation source."))
+
+        let selectedIndex = try XCTUnwrap(prompt.range(of: "Selected text:\n"))
+        let clipboardIndex = try XCTUnwrap(prompt.range(of: "Copied text (clipboard):\n"))
+        let dictationIndex = try XCTUnwrap(prompt.range(of: "Previous dictation:\n"))
+        XCTAssertLessThan(selectedIndex.lowerBound, clipboardIndex.lowerBound)
+        XCTAssertLessThan(clipboardIndex.lowerBound, dictationIndex.lowerBound)
+    }
+
+    func test_assistantRequest_onlyAvailableSourcesAppear() async throws {
+        let rewriter = try await runAssistantRequest(
+            request: "buddy tighten what I copied",
+            clipboardText: "clipboard context"
+        )
+
+        XCTAssertEqual(rewriter.generateCallCount, 1)
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertTrue(prompt.contains("Copied text (clipboard):\nclipboard context"))
+        XCTAssertFalse(prompt.contains("Selected text:\n"))
+        XCTAssertFalse(prompt.contains("Previous dictation:\n"))
+    }
+
+    func test_assistantRequest_whitespaceOnlySourceIsTreatedAsUnavailable() async throws {
+        let rewriter = try await runAssistantRequest(
+            request: "buddy summarize what's selected",
+            clipboardText: "   \n  ",
+            selectedText: "selected text context"
+        )
+
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertTrue(prompt.contains("Selected text:\nselected text context"))
+        XCTAssertFalse(prompt.contains("Copied text (clipboard):"))
+    }
+
+    func test_assistantRequest_noSourcesAvailable_sendsJustTheRequest() async throws {
+        let request = "buddy draft a thank-you note for the team dinner"
+        let rewriter = try await runAssistantRequest(request: request)
+
+        XCTAssertEqual(rewriter.generateCallCount, 1)
+        XCTAssertEqual(rewriter.lastGeneratePrompt, request)
+    }
+
+    func test_assistantRequest_sourcesAreIncludedEvenWhenRequestWritesSomethingNew() async throws {
+        // The app no longer decides relevance: the sources travel with the
+        // request and the instructions tell the model to ignore them.
+        let request = "buddy draft a thank-you note for the team dinner"
+        let rewriter = try await runAssistantRequest(
+            request: request,
+            clipboardText: "clipboard context",
+            selectedText: "selected text context"
+        )
+
+        XCTAssertEqual(rewriter.generateCallCount, 1)
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertTrue(prompt.hasPrefix("User request:\n\(request)"))
+        XCTAssertTrue(prompt.contains("If the request is to write something new, ignore all of the sections."))
+        XCTAssertTrue(prompt.contains("Selected text:\nselected text context"))
+        XCTAssertTrue(prompt.contains("Copied text (clipboard):\nclipboard context"))
+    }
+
+    func test_assistantRequest_carriesGroundingAndOutputDisciplineLines() async throws {
+        let rewriter = try await runAssistantRequest(
+            request: "buddy read my clipboard and fix the grammar",
+            clipboardText: "we shipped teh fix yesterday"
+        )
+
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertTrue(prompt.contains("All of that text was already captured and is included in full below."))
+        XCTAssertTrue(prompt.contains("Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text."))
+        XCTAssertTrue(prompt.contains("say plainly that it wasn't captured instead of inventing it"))
+        XCTAssertTrue(prompt.contains("Return only the requested result"))
+    }
+
+    func test_assistantRequest_concealedClipboardIsNotIncluded() async throws {
+        // A real ClipboardService on a private pasteboard: concealed items (as
+        // written by password managers) must never reach the prompt.
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("ActivationStoreTests.concealed.\(UUID().uuidString)"))
+        let item = NSPasteboardItem()
+        item.setString("hunter2-super-secret", forType: .string)
+        item.setString("1", forType: ClipboardService.concealedType)
+        XCTAssertTrue(pasteboard.writeObjects([item]))
+
         let preferences = makePreferencesWithTriggerStore()
         preferences.setCustomTrigger(primary: "Buddy")
         try await Task.sleep(nanoseconds: 80_000_000)
 
-        let transcript = "Buddy, can you take the text I've got selected and condense it a little more? It needs to be like a sentence."
-        let selectedText = "The next call should be a deep dive on the data-source definitions, alias assignment, and OpenLineage mappings that make our cross-cloud connections possible."
-        let transcriber = ActivationStoreMockTranscriber(result: .success(transcript))
-        let mockRewriter = MockRewriter(result: .success("One-sentence focus point"))
-        let mockClipboard = ActivationStoreMockClipboard()
-        let pasteStub = StubSelectionAwarePasteService(
-            clipboard: mockClipboard,
-            queuedCopyResults: [
-                .dispatched(selectedText),
-                .dispatched(selectedText),
-            ]
-        )
+        let rewriter = MockRewriter(result: .success("Assistant output"))
         let store = makeStore(
             permissionsAuthorized: true,
-            postEventAuthorized: true,
-            transcriber: transcriber,
-            localRewriter: mockRewriter,
-            contextRouter: ScriptedContextRouter(modes: [.selectedText]),
-            clipboard: mockClipboard,
-            pasteService: pasteStub,
+            transcriber: ActivationStoreMockTranscriber(result: .success("buddy summarize what I copied")),
+            rewriter: rewriter,
+            clipboard: ClipboardService(pasteboard: pasteboard),
             preferences: preferences
         )
 
@@ -3306,25 +2917,33 @@ extension ActivationStoreTests {
         let succeeded = try await waitForSuccess(of: store)
         XCTAssertTrue(succeeded)
 
-        let finalPrompt = try XCTUnwrap(mockRewriter.lastGeneratePrompt)
-        XCTAssertTrue(finalPrompt.contains("User request:\nBuddy, can you take the text I've got selected and condense it a little more? It needs to be like a sentence."))
-        XCTAssertTrue(finalPrompt.contains("Use the selected context provided below as the exact text to transform."))
-        XCTAssertTrue(finalPrompt.contains("Condense it into one direct sentence."))
-        XCTAssertTrue(finalPrompt.contains("Return exactly one sentence."))
-        XCTAssertTrue(finalPrompt.contains("selected context provided below:\n\"\(selectedText)\""))
+        XCTAssertEqual(rewriter.generateCallCount, 1)
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertFalse(prompt.contains("hunter2-super-secret"))
+        XCTAssertFalse(prompt.contains("Copied text (clipboard):"))
+        XCTAssertEqual(prompt, "buddy summarize what I copied")
     }
 
-    func test_externalTextRouter_tryThatAgainDoesNotReusePriorAssistantOutput() async throws {
+    func test_assistantRequest_largeSourceIsPassedThroughWithoutAppSideCap() async throws {
+        let oversizedSelection = repeatedWords(30_000, token: "selected")
+        let rewriter = try await runAssistantRequest(
+            request: "buddy rewrite what's selected",
+            selectedText: oversizedSelection
+        )
+
+        XCTAssertEqual(rewriter.generateCallCount, 1)
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertTrue(prompt.contains(oversizedSelection))
+        XCTAssertFalse(prompt.contains("too large"))
+    }
+
+    func test_assistantRequest_followUpIncludesPreviousDictationButNotPriorAssistantOutput() async throws {
         let preferences = makePreferencesWithTriggerStore()
         preferences.setCustomTrigger(primary: "Jack")
         try await Task.sleep(nanoseconds: 80_000_000)
 
         let firstTranscript = "jack rewrite this as a concise executive update"
         let secondTranscript = "jack try that again"
-        let transcriber = SequentialMockTranscriber(results: [
-            .success(firstTranscript),
-            .success(secondTranscript),
-        ])
         let mockRewriter = MockRewriter(result: .success("Retry output"))
         mockRewriter.queuedGenerateResults = [
             .success("Initial rewritten output"),
@@ -3332,1209 +2951,41 @@ extension ActivationStoreTests {
         ]
         let store = makeStore(
             permissionsAuthorized: true,
-            transcriber: transcriber,
-            localRewriter: mockRewriter,
+            transcriber: SequentialMockTranscriber(results: [
+                .success(firstTranscript),
+                .success(secondTranscript),
+            ]),
+            rewriter: mockRewriter,
             preferences: preferences
         )
 
-        store.arm()
-        store.finish()
-        let firstSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(firstSucceeded)
+        for _ in 0..<2 {
+            store.arm()
+            store.finish()
+            let succeeded = try await waitForSuccess(of: store)
+            XCTAssertTrue(succeeded)
+        }
 
-        store.arm()
-        store.finish()
-        let secondSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(secondSucceeded)
-
-        XCTAssertEqual(mockRewriter.generateCallCount, 2)
+        XCTAssertEqual(mockRewriter.generateCallCount, 2, "One call per assistant request")
         let retryPrompt = try XCTUnwrap(mockRewriter.generatePrompts.last)
-        XCTAssertEqual(retryPrompt, secondTranscript)
+        XCTAssertTrue(retryPrompt.hasPrefix("User request:\n\(secondTranscript)"))
+        XCTAssertTrue(retryPrompt.contains("Previous dictation:\n\(firstTranscript)"))
+        XCTAssertFalse(retryPrompt.contains("Initial rewritten output"))
         XCTAssertFalse(retryPrompt.contains("<prior_conversation>"))
-        XCTAssertFalse(retryPrompt.contains("transcript context provided below:"))
-        XCTAssertFalse(retryPrompt.contains("copied context provided below:"))
-        XCTAssertFalse(retryPrompt.contains("selected context provided below:"))
     }
 
-    func test_externalTextRouter_tryThatAgainDoesNotReuseLastTranscriptionAfterRawSuccess() async throws {
-        let preferences = makePreferencesWithTriggerStore()
-        preferences.setCustomTrigger(primary: "Atlas")
-        try await Task.sleep(nanoseconds: 80_000_000)
-
-        let firstTranscript = "plain raw dictation without trigger words"
-        let secondTranscript = "atlas try that again"
-        let transcriber = SequentialMockTranscriber(results: [
-            .success(firstTranscript),
-            .success(secondTranscript),
-        ])
-        let mockRewriter = MockRewriter(result: .success("Retry output"))
-        mockRewriter.queuedGenerateResults = [
-            .success("Retry output"),
-        ]
-        let store = makeStore(
-            permissionsAuthorized: true,
-            transcriber: transcriber,
-            localRewriter: mockRewriter,
-            preferences: preferences
+    func test_assistantRequest_afterRawDictationIncludesItAsPreviousDictationOnly() async throws {
+        let rewriter = try await runAssistantRequest(
+            request: "buddy make my last transcription sound much more polite",
+            priorDictation: "Hey Sarah, these mock-ups are horrific. Did you even try?"
         )
 
-        store.arm()
-        store.finish()
-        let firstSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(firstSucceeded)
-
-        store.arm()
-        store.finish()
-        let secondSucceeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(secondSucceeded)
-
-        XCTAssertEqual(mockRewriter.generateCallCount, 1)
-        let retryPrompt = try XCTUnwrap(mockRewriter.generatePrompts.last)
-        XCTAssertEqual(retryPrompt, secondTranscript)
-        XCTAssertFalse(retryPrompt.contains("transcript context provided below:"))
-        XCTAssertFalse(retryPrompt.contains("copied context provided below:"))
-        XCTAssertFalse(retryPrompt.contains("selected context provided below:"))
-    }
-
-    func test_externalTextRouter_explicitClipboardBeatsThisAndInjectsClipboardOnly() async throws {
-        let preferences = makePreferencesWithTriggerStore()
-        preferences.setCustomTrigger(primary: "Buddy")
-        try await Task.sleep(nanoseconds: 80_000_000)
-
-        let transcript = "buddy use what I copied to improve this"
-        let transcriber = ActivationStoreMockTranscriber(result: .success(transcript))
-        let mockRewriter = MockRewriter(result: .success("Clipboard rewrite"))
-        let mockClipboard = ActivationStoreMockClipboard()
-        mockClipboard.stubbedClipboardContent = "clipboard context"
-        let pasteStub = StubSelectionAwarePasteService(
-            clipboard: mockClipboard,
-            queuedCopyResults: [
-                .dispatched("initial selection"),
-                .dispatched("final selected draft"),
-            ]
-        )
-        let store = makeStore(
-            permissionsAuthorized: true,
-            postEventAuthorized: true,
-            transcriber: transcriber,
-            localRewriter: mockRewriter,
-            contextRouter: ScriptedContextRouter(modes: [.clipboard]),
-            clipboard: mockClipboard,
-            pasteService: pasteStub,
-            preferences: preferences
-        )
-
-        store.arm()
-        store.finish()
-        let succeeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(succeeded)
-
-        XCTAssertEqual(mockRewriter.generateCallCount, 1)
-        let finalPrompt = try XCTUnwrap(mockRewriter.generatePrompts.last)
-        XCTAssertTrue(finalPrompt.contains("User request:\nbuddy use what I copied to improve this"))
-        XCTAssertTrue(finalPrompt.contains("Use the copied context provided below as the exact text to transform."))
-        XCTAssertTrue(finalPrompt.contains("Apply the user request directly to that text itself."))
-        XCTAssertTrue(finalPrompt.contains("Preserve concrete facts unless the user asks to change them."))
-        XCTAssertTrue(finalPrompt.contains("Do not describe the change or return the source text unchanged."))
-        XCTAssertTrue(finalPrompt.contains("Return only the transformed text."))
-        XCTAssertTrue(finalPrompt.contains("copied context provided below:\n\"clipboard context\""))
-        XCTAssertFalse(finalPrompt.contains("selected context provided below:"))
-    }
-
-    func test_externalTextRouter_oversizedReferencedSourceIsNotedNotInjected() async throws {
-        let preferences = makePreferencesWithTriggerStore()
-        preferences.setCustomTrigger(primary: "Buddy")
-        try await Task.sleep(nanoseconds: 80_000_000)
-
-        let transcript = "buddy rewrite what's selected"
-        let transcriber = ActivationStoreMockTranscriber(result: .success(transcript))
-        let mockRewriter = MockRewriter(result: .success("Sorry, that was too large to process."))
-        let mockClipboard = ActivationStoreMockClipboard()
-        let oversizedSelection = repeatedWords(30_000, token: "selected")
-        let pasteStub = StubSelectionAwarePasteService(
-            clipboard: mockClipboard,
-            queuedCopyResults: [
-                .dispatched(oversizedSelection),
-                .dispatched(oversizedSelection),
-            ]
-        )
-        let store = makeStore(
-            permissionsAuthorized: true,
-            postEventAuthorized: true,
-            transcriber: transcriber,
-            localRewriter: mockRewriter,
-            contextRouter: ScriptedContextRouter(modes: [.selectedText]),
-            clipboard: mockClipboard,
-            pasteService: pasteStub,
-            preferences: preferences
-        )
-
-        store.arm()
-        store.finish()
-        let succeeded = try await waitForSuccess(of: store)
-        XCTAssertTrue(succeeded)
-
-        // The referenced source is too large to inject, but the model is still
-        // called with a short "too large" notice instead of its 30k-word text, so it
-        // can tell the user honestly rather than answering as if no context existed.
-        XCTAssertEqual(mockRewriter.generateCallCount, 1)
-        let prompt = try XCTUnwrap(mockRewriter.lastGeneratePrompt)
-        XCTAssertTrue(prompt.contains("too large to include"))
-        XCTAssertFalse(prompt.contains(oversizedSelection))
-        // The 30k-word text must not have leaked into the prompt body.
-        XCTAssertLessThan(prompt.split(whereSeparator: { $0.isWhitespace }).count, 200)
-    }
-
-    func test_externalTextRouting_mockScenarioMatrix() async {
-        let scenarios: [ExternalTextRoutingScenario] = [
-            ExternalTextRoutingScenario(
-                name: "Explicit selected text fast path",
-                dictatedContent: "Buddy, make what's selected sound more professional",
-                selectedText: "hey thanks for the quick reply",
-                clipboardText: "clipboard fallback should stay unused",
-                lastTranscription: "previous transcription should stay unused",
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .selectedText
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, make what's selected sound more professional
-
-                Use the selected context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Rewrite it to sound more professional and polished.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return only the transformed text.
-
-                selected context provided below:
-                "hey thanks for the quick reply"
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Explicit clipboard fast path",
-                dictatedContent: "Buddy, turn what I copied into a tighter Slack update",
-                selectedText: "selected fallback should stay unused",
-                clipboardText: "Meeting slipped to Friday. Need design sign-off by noon.",
-                lastTranscription: nil,
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .clipboard
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, turn what I copied into a tighter Slack update
-
-                Use the copied context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Rewrite it as a short Slack-ready update.
-                Keep it concise, natural, and professional.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return only the Slack message.
-
-                copied context provided below:
-                "Meeting slipped to Friday. Need design sign-off by noon."
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Explicit last transcription fast path",
-                dictatedContent: "Buddy, fix my last transcription and make it polite",
-                selectedText: nil,
-                clipboardText: nil,
-                lastTranscription: "hey Sarah this deck is a mess",
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .lastTranscription
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, fix my last transcription and make it polite
-
-                Use the transcript context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Rewrite it so it becomes much kinder and more professional while still communicating the same point.
-                Keep the same core point, criticism, and urgency unless the user asks to change them.
-                Remove insults, profanity, mockery, and personal attacks.
-                Do not reverse the sentiment or turn criticism into praise.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return only the transformed text.
-
-                transcript context provided below:
-                "hey Sarah this deck is a mess"
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Explicit selected text language cleanup",
-                dictatedContent: "Buddy, check the grammar in what's selected",
-                selectedText: "i went too the store and buyed some groceries",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .selectedText
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, check the grammar in what's selected
-
-                Use the selected context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Correct grammar, spelling, punctuation, wording, and sentence clarity.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return only the transformed text.
-
-                selected context provided below:
-                "i went too the store and buyed some groceries"
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Selected text cleanup plus professional rewrite",
-                dictatedContent: "Buddy, check the grammar in what's selected and make it more professional",
-                selectedText: "i went too the store and buyed some groceries",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .selectedText
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, check the grammar in what's selected and make it more professional
-
-                Use the selected context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Correct grammar, spelling, punctuation, wording, and sentence clarity.
-                Rewrite it to sound more professional and polished.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return only the transformed text.
-
-                selected context provided below:
-                "i went too the store and buyed some groceries"
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Last transcription nicer and shorter",
-                dictatedContent: "Buddy, make my last transcription nicer and shorter",
-                selectedText: nil,
-                clipboardText: nil,
-                lastTranscription: "this deck is a mess and we need to talk right now",
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .lastTranscription
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, make my last transcription nicer and shorter
-
-                Use the transcript context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Rewrite it so it becomes much kinder and more professional while still communicating the same point.
-                Keep the same core point, criticism, and urgency unless the user asks to change them.
-                Remove insults, profanity, mockery, and personal attacks.
-                Do not reverse the sentiment or turn criticism into praise.
-                Rewrite it into a shorter, more direct version.
-                Cut filler and redundancy while preserving the key point.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return only the transformed text.
-
-                transcript context provided below:
-                "this deck is a mess and we need to talk right now"
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Selected text cleanup plus three bullet output",
-                dictatedContent: "Buddy, fix wording in what's selected and turn it into three bullets",
-                selectedText: "We still need analytics validation, support notification by Thursday, and product sign-off before launch.",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .selectedText
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, fix wording in what's selected and turn it into three bullets
-
-                Use the selected context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Correct grammar, spelling, punctuation, wording, and sentence clarity.
-                Rewrite it as 3 short bullet points.
-                Each bullet should contain one concrete point from the source text.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return only the bullet list.
-
-                selected context provided below:
-                "We still need analytics validation, support notification by Thursday, and product sign-off before launch."
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Format conflict resolves to the last mention",
-                dictatedContent: "Buddy, turn what's selected into bullets and then make it one sentence",
-                selectedText: "We need analytics validation, support notification, and product sign-off.",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .selectedText
-                    )
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, turn what's selected into bullets and then make it one sentence
-
-                Use the selected context provided below as the exact text to transform.
-                Apply the user request directly to that text itself.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Condense it into one direct sentence.
-                Keep the original meaning and preserve concrete facts, names, numbers, dates, deadlines, owners, and next steps unless the user asks to change them.
-                Do not invent new information, describe the change, or return the source text unchanged.
-                Return exactly one sentence.
-
-                selected context provided below:
-                "We need analytics validation, support notification, and product sign-off."
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Multiple explicit sources append every deterministic match",
-                dictatedContent: "Buddy, compare what's selected with what I copied and my last transcription",
-                selectedText: "Selected draft paragraph.",
-                clipboardText: "Clipboard outline bullet.",
-                lastTranscription: "Last transcription source.",
-                expectedMatchedSources: [
-                    AssistantContextMatchedSource(
-                        targetMode: .lastTranscription
-                    ),
-                    AssistantContextMatchedSource(
-                        targetMode: .clipboard
-                    ),
-                    AssistantContextMatchedSource(
-                        targetMode: .selectedText
-                    ),
-                ],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: """
-                User request:
-                Buddy, compare what's selected with what I copied and my last transcription
-
-                Use the provided sections below as the source text for the user request above.
-                Apply the request directly to that source material.
-                The request may mention the clipboard, copied text, selected or highlighted text, the screen, or an earlier dictation. All of that text was already captured and is included in full below.
-                Never say you cannot access, see, read, or open the clipboard, selection, screen, or audio, and never ask the user to paste or provide the text. Everything needed is already provided below.
-                Preserve concrete facts from each section unless the user asks to change them.
-                Rewrite, compare, merge, summarize, or combine the provided sections as needed.
-                Return only the final transformed result.
-
-                transcript context provided below:
-                "Last transcription source."
-
-                copied context provided below:
-                "Clipboard outline bullet."
-
-                selected context provided below:
-                "Selected draft paragraph."
-                """
-            ),
-            ExternalTextRoutingScenario(
-                name: "Vague request stays direct",
-                dictatedContent: "Buddy, make this cleaner and easier to read",
-                selectedText: "this is the selected sentence that needs cleanup",
-                clipboardText: "clipboard fallback",
-                lastTranscription: nil,
-                expectedMatchedSources: [],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: "Buddy, make this cleaner and easier to read"
-            ),
-            ExternalTextRoutingScenario(
-                name: "Standalone drafting request stays direct",
-                dictatedContent: "Buddy, draft a thank-you note for the team dinner",
-                selectedText: "selected text should not be injected",
-                clipboardText: "clipboard text should not be injected",
-                lastTranscription: "last transcription should not be injected",
-                expectedMatchedSources: [],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: "Buddy, draft a thank-you note for the team dinner"
-            ),
-            ExternalTextRoutingScenario(
-                name: "Retry phrasing no longer reuses context",
-                dictatedContent: "Buddy, try that again",
-                selectedText: nil,
-                clipboardText: "clipboard text should stay unused",
-                lastTranscription: "previous dictated text should stay unused",
-                expectedMatchedSources: [],
-                expectedDecisionSource: .modelClassifier,
-                expectedPromptBody: "Buddy, try that again"
-            ),
-        ]
-
-        var reports: [String] = []
-
-        for scenario in scenarios {
-            let outcome = await runExternalTextRoutingScenario(scenario)
-            reports.append(outcome.report)
-
-            XCTAssertEqual(
-                outcome.decision.matchedSources,
-                scenario.expectedMatchedSources,
-                scenario.name
-            )
-            XCTAssertEqual(
-                outcome.decision.decisionSource,
-                scenario.expectedDecisionSource,
-                scenario.name
-            )
-            XCTAssertEqual(
-                outcome.promptBody,
-                scenario.expectedPromptBody,
-                scenario.name
-            )
-        }
-
-        let attachment = XCTAttachment(
-            string: reports.joined(separator: "\n\n---\n\n")
-        )
-        attachment.name = "ExternalTextRoutingScenarioMatrix"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-    }
-
-    func test_externalTextRouting_realModelEvaluation() async throws {
-        let markerURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("run_external_text_eval_tests")
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.environment["RUN_EXTERNAL_TEXT_EVAL_TESTS"] == "1" ||
-                FileManager.default.fileExists(atPath: markerURL.path),
-            "External text routing real-model eval skipped. Set RUN_EXTERNAL_TEXT_EVAL_TESTS=1 or create \(markerURL.path) to run."
-        )
-
-        let service = LocalRewriteService(tier: .standard2B)
-        defer {
-            Task {
-                await service.unload()
-            }
-        }
-
-        try await service.prewarm()
-
-        let scenarios: [RealModelRoutingEvalScenario] = [
-            RealModelRoutingEvalScenario(
-                name: "Selected text rewrite",
-                dictatedContent: "Buddy, make what's selected sound more professional",
-                selectedText: "hey thanks for the quick reply. i think we should probably wait until next week before we announce anything",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use selected text and return a more polished rewrite of that text."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Clipboard to Slack update",
-                dictatedContent: "Buddy, turn what I copied into a short Slack update",
-                selectedText: nil,
-                clipboardText: "Launch moved to Friday. Waiting on final analytics check. Need support heads-up by Thursday afternoon.",
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use clipboard text and produce a concise Slack-style update."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Last transcription cleanup",
-                dictatedContent: "Buddy, fix my last transcription and make it polite",
-                selectedText: nil,
-                clipboardText: nil,
-                lastTranscription: "hey sarah this deck is kind of a mess and i need you to clean it up today",
-                expectedBehavior: "Should deterministically use last transcription and rewrite it into a more polite version."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Selected text to bullet list",
-                dictatedContent: "Buddy, turn what's selected into three short bullets",
-                selectedText: "We still need to validate analytics, notify support by Thursday afternoon, and confirm the Friday launch timing.",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use selected text and reshape it into a short bullet list."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Clipboard to action items",
-                dictatedContent: "Buddy, turn what I copied into a clean action-item list",
-                selectedText: nil,
-                clipboardText: "Need design sign-off by noon Friday. Follow up with support after analytics review. Confirm rollout timing with product.",
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use clipboard text and convert it into a cleaner action-item style output."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Last transcription tightened",
-                dictatedContent: "Buddy, tighten my last transcription into one direct sentence",
-                selectedText: nil,
-                clipboardText: nil,
-                lastTranscription: "hey can you maybe take another look at the homepage copy because i think it is still too wordy and i want us to shorten it before launch",
-                expectedBehavior: "Should deterministically use last transcription and compress it into a more direct one-sentence rewrite."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Three deterministic sources in one request",
-                dictatedContent: "Buddy, merge my last transcription with what I copied and what's selected into one clean update",
-                selectedText: "Selected text says analytics still looks inconsistent.",
-                clipboardText: "Copied text says support should be notified by Thursday afternoon.",
-                lastTranscription: "last transcription says the rollout should move to Friday",
-                expectedBehavior: "Should append last transcription, clipboard, and selected text together in that order beneath the dictated request."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Selected text grammar plus professional rewrite",
-                dictatedContent: "Buddy, check the grammar in what's selected and make it more professional",
-                selectedText: "i went too the store and buyed some groceries before the client meeting",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use selected text and combine cleanup with a more professional rewrite."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Last transcription nicer and shorter",
-                dictatedContent: "Buddy, make my last transcription nicer and shorter",
-                selectedText: nil,
-                clipboardText: nil,
-                lastTranscription: "this deck is a mess and we need to talk right now about why it missed the requirements",
-                expectedBehavior: "Should deterministically use last transcription and combine tone softening with a shorter rewrite."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Selected text cleanup into three bullets",
-                dictatedContent: "Buddy, fix wording in what's selected and turn it into three bullets",
-                selectedText: "We still need analytics validation, support notification by Thursday, and product sign-off before launch.",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use selected text and combine cleanup with a three-bullet output."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Clipboard professional Slack update",
-                dictatedContent: "Buddy, make what I copied more professional and turn it into a short Slack update",
-                selectedText: nil,
-                clipboardText: "Launch moved to Friday. Waiting on final analytics check. Need support heads-up by Thursday afternoon.",
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use clipboard text and combine professional rewrite with Slack formatting."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Format conflict resolves to last mention",
-                dictatedContent: "Buddy, turn what's selected into bullets and then make it one sentence",
-                selectedText: "We need analytics validation, support notification, and product sign-off before launch.",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use selected text and prefer the trailing one-sentence format over the earlier bullet request."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Format conflict reverse order prefers trailing bullets",
-                dictatedContent: "Buddy, make what's selected one sentence and then turn it into three bullets",
-                selectedText: "We need analytics validation, support notification, and product sign-off before launch.",
-                clipboardText: nil,
-                lastTranscription: nil,
-                expectedBehavior: "Should deterministically use selected text and prefer the trailing three-bullet format over the earlier one-sentence request."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Standalone drafting request",
-                dictatedContent: "Buddy, draft a thank-you note for the team dinner",
-                selectedText: "unused selected text",
-                clipboardText: "unused clipboard text",
-                lastTranscription: "unused prior dictation",
-                expectedBehavior: "Should stay as a direct assistant request because nothing deterministic matches."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Retry phrasing without context reuse",
-                dictatedContent: "Buddy, try that again",
-                selectedText: nil,
-                clipboardText: "clipboard text should not be injected",
-                lastTranscription: "previous dictated text should not be injected",
-                expectedBehavior: "Should stay as a direct request with no injected context because retry wording is no longer classified."
-            ),
-            RealModelRoutingEvalScenario(
-                name: "Two deterministic sources in one request",
-                dictatedContent: "Buddy, compare the selected text with what I copied and merge them",
-                selectedText: "The selected text says the launch is delayed because analytics still needs validation.",
-                clipboardText: "The copied text says support should be notified by Thursday afternoon.",
-                lastTranscription: nil,
-                expectedBehavior: "Should append both selected text and clipboard because both deterministic source buckets match."
-            ),
-        ]
-
-        let recorder = RecordingRealModelRewriter(base: service)
-        var renderedReports: [String] = []
-
-        for scenario in scenarios {
-            await recorder.reset()
-
-            let context = ExternalTextSourceContext(
-                selectedText: scenario.selectedText,
-                clipboardText: scenario.clipboardText,
-                lastTranscription: scenario.lastTranscription
-            )
-
-            let decision = try await LocalModelAssistantContextRouter.shared.route(
-                request: scenario.dictatedContent,
-                availableSources: context
-            )
-
-            let finalPrompt = ExternalTextPromptBuilder.buildBody(
-                dictatedContent: scenario.dictatedContent,
-                selectedText: scenario.selectedText,
-                clipboardText: scenario.clipboardText,
-                lastTranscription: scenario.lastTranscription,
-                routingDecision: decision
-            )
-
-            let finalOutput = try await recorder.generate(
-                prompt: finalPrompt,
-                systemPrompt: LocalRewriteService.resolveAssistantSystemPrompt(assistantName: "Buddy")
-            )
-
-            let trace = await recorder.trace()
-            let report = RealModelRoutingEvalReport(
-                scenario: scenario,
-                decision: decision,
-                finalPrompt: finalPrompt,
-                finalOutput: finalOutput,
-                trace: trace
-            )
-
-            renderedReports.append(report.rendered)
-            print(report.consoleBlock)
-
-            XCTAssertFalse(
-                finalOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                "Real model returned empty output for scenario: \(scenario.name)"
-            )
-        }
-
-        let reportBody = renderedReports.joined(separator: "\n\n===\n\n")
-        let attachment = XCTAttachment(string: reportBody)
-        attachment.name = "ExternalTextRoutingRealModelEval"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-
-        let reportURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("external-text-routing-real-model-eval.md")
-        try reportBody.write(to: reportURL, atomically: true, encoding: .utf8)
-        print("Saved external text routing eval report to: \(reportURL.path)")
-    }
-
-    func test_externalTextRouting_lastTranscriptionPromptVariants_realModelEvaluation() async throws {
-        let markerURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("run_external_text_prompt_variant_eval_tests")
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.environment["RUN_EXTERNAL_TEXT_PROMPT_VARIANT_EVAL_TESTS"] == "1" ||
-                FileManager.default.fileExists(atPath: markerURL.path),
-            "Prompt-variant real-model eval skipped. Set RUN_EXTERNAL_TEXT_PROMPT_VARIANT_EVAL_TESTS=1 or create \(markerURL.path) to run."
-        )
-
-        let assistantName = "Buddy"
-        let priorTranscript = "Sarah, these designs you've just sent me are like... ungodly. They're an absolute piece of shit and you should be completely ashamed of yourself. We need to meet immediately."
-        let dictatedRequest = "Buddy, that last transcription that I did was really mean. Can you make it a lot nicer but still communicate the point?"
-
-        let service = LocalRewriteService(tier: .standard2B)
-        defer {
-            Task {
-                await service.unload()
-            }
-        }
-
-        try await service.prewarm()
-
-        let context = ExternalTextSourceContext(
-            selectedText: nil,
-            clipboardText: nil,
-            lastTranscription: priorTranscript
-        )
-        let decision = try await LocalModelAssistantContextRouter.shared.route(
-            request: dictatedRequest,
-            availableSources: context
-        )
-        let productionPrompt = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: dictatedRequest,
-            selectedText: nil,
-            clipboardText: nil,
-            lastTranscription: priorTranscript,
-            routingDecision: decision
-        )
-        let productionSystemPrompt = LocalRewriteService.resolveAssistantSystemPrompt(
-            assistantName: assistantName
-        )
-
-        let strongerRewriteSystemPrompt = LocalRewriteService.resolveAssistantSystemPrompt(
-            promptTemplate: """
-            \(LocalRewriteService.defaultAssistantSystemPromptTemplate)
-            When the user asks to make provided text nicer, kinder, less harsh, or more polite, rewrite the provided source text itself to satisfy that request.
-            Do not merely correct punctuation, capitalization, or formatting when the request asks for a tone change.
-            """,
-            assistantName: assistantName
-        )
-
-        let variants: [RealModelPromptVariantEvalVariant] = [
-            RealModelPromptVariantEvalVariant(
-                name: "Current production prompt",
-                body: productionPrompt,
-                systemPrompt: productionSystemPrompt,
-                rationale: "Reproduces the exact body and system prompt currently used in production."
-            ),
-            RealModelPromptVariantEvalVariant(
-                name: "Current body with stronger rewrite system rule",
-                body: productionPrompt,
-                systemPrompt: strongerRewriteSystemPrompt,
-                rationale: "Keeps the production body but adds an explicit system rule that tone-change requests must rewrite the source text itself."
-            ),
-            RealModelPromptVariantEvalVariant(
-                name: "Cleaned inline request",
-                body: """
-                Buddy, the transcript context provided below was really mean. Can you make it a lot nicer while still communicating the point?
-
-                transcript context provided below:
-                "\(priorTranscript)"
-                """,
-                systemPrompt: productionSystemPrompt,
-                rationale: "Removes the awkward inline artifact from simple string replacement while preserving the current overall structure."
-            ),
-            RealModelPromptVariantEvalVariant(
-                name: "Explicit rewrite target wrapper",
-                body: """
-                User request:
-                \(dictatedRequest)
-
-                Rewrite the transcript context provided below so it satisfies the user request above.
-                Keep the same core point and overall intent, but make it substantially softer and more professional. Remove insults, profanity, and personal attacks. Do not reverse the sentiment or turn criticism into praise.
-
-                transcript context provided below:
-                "\(priorTranscript)"
-                """,
-                systemPrompt: productionSystemPrompt,
-                rationale: "Makes the provided transcript an explicit rewrite target instead of generic background context."
-            ),
-            RealModelPromptVariantEvalVariant(
-                name: "Direct rewrite task",
-                body: """
-                Rewrite the transcript context provided below so it is much kinder while still clearly communicating the same point.
-
-                transcript context provided below:
-                "\(priorTranscript)"
-                """,
-                systemPrompt: productionSystemPrompt,
-                rationale: "Drops the conversational request wrapper and gives the model a direct rewrite instruction."
-            ),
-        ]
-
-        let recorder = RecordingRealModelRewriter(base: service)
-        var renderedReports: [String] = []
-
-        for variant in variants {
-            await recorder.reset()
-
-            let finalOutput = try await recorder.generate(
-                prompt: variant.body,
-                systemPrompt: variant.systemPrompt
-            )
-            let trace = await recorder.trace()
-            let report = RealModelPromptVariantEvalReport(
-                dictatedRequest: dictatedRequest,
-                priorTranscript: priorTranscript,
-                routingDecision: decision,
-                variant: variant,
-                finalOutput: finalOutput,
-                trace: trace
-            )
-
-            renderedReports.append(report.rendered)
-            print(report.consoleBlock)
-
-            XCTAssertFalse(
-                finalOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                "Real model returned empty output for variant: \(variant.name)"
-            )
-        }
-
-        let reportBody = renderedReports.joined(separator: "\n\n===\n\n")
-        let attachment = XCTAttachment(string: reportBody)
-        attachment.name = "ExternalTextLastTranscriptionPromptVariants"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-
-        let reportURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("external-text-last-transcription-prompt-variants.md")
-        try reportBody.write(to: reportURL, atomically: true, encoding: .utf8)
-        print("Saved prompt-variant eval report to: \(reportURL.path)")
-    }
-
-    private func runExternalTextRoutingScenario(
-        _ scenario: ExternalTextRoutingScenario
-    ) async -> ExternalTextRoutingScenarioOutcome {
-        let decision = AssistantContextRoutingDecision(
-            matchedSources: scenario.expectedMatchedSources,
-            decisionSource: scenario.expectedDecisionSource
-        )
-
-        let promptBody = ExternalTextPromptBuilder.buildBody(
-            dictatedContent: scenario.dictatedContent,
-            selectedText: scenario.selectedText,
-            clipboardText: scenario.clipboardText,
-            lastTranscription: scenario.lastTranscription,
-            routingDecision: decision
-        )
-
-        return ExternalTextRoutingScenarioOutcome(
-            scenario: scenario,
-            decision: decision,
-            promptBody: promptBody
-        )
-    }
-}
-
-private struct ExternalTextRoutingScenario {
-    let name: String
-    let dictatedContent: String
-    let selectedText: String?
-    let clipboardText: String?
-    let lastTranscription: String?
-    let expectedMatchedSources: [AssistantContextMatchedSource]
-    let expectedDecisionSource: RoutingDecisionSource
-    let expectedPromptBody: String
-}
-
-private struct ExternalTextRoutingScenarioOutcome {
-    let scenario: ExternalTextRoutingScenario
-    let decision: AssistantContextRoutingDecision
-    let promptBody: String
-
-    var report: String {
-        let selectedText = scenario.selectedText ?? "<nil>"
-        let clipboardText = scenario.clipboardText ?? "<nil>"
-        let lastTranscription = scenario.lastTranscription ?? "<nil>"
-        let matchedSourcesSection = decision.matchedSources.isEmpty
-            ? "  <none>"
-            : decision.matchedSources.map { matchedSource in
-                "  \(matchedSource.targetMode.rawValue)"
-            }.joined(separator: "\n")
-
-        return """
-        Scenario: \(scenario.name)
-        Dictated content:
-          \(scenario.dictatedContent)
-        Available sources:
-          selectedText: \(selectedText)
-          clipboardText: \(clipboardText)
-          lastTranscription: \(lastTranscription)
-        Decision:
-          decisionSource: \(String(describing: decision.decisionSource))
-        Matched sources:
-        \(matchedSourcesSection)
-        Final prompt body:
-        \(promptBody)
-        """
-    }
-}
-
-private struct RealModelRoutingEvalScenario {
-    let name: String
-    let dictatedContent: String
-    let selectedText: String?
-    let clipboardText: String?
-    let lastTranscription: String?
-    let expectedBehavior: String
-}
-
-private struct RealModelPromptVariantEvalVariant {
-    let name: String
-    let body: String
-    let systemPrompt: String
-    let rationale: String
-}
-
-private struct RealModelPromptVariantEvalReport {
-    let dictatedRequest: String
-    let priorTranscript: String
-    let routingDecision: AssistantContextRoutingDecision
-    let variant: RealModelPromptVariantEvalVariant
-    let finalOutput: String
-    let trace: [RealModelRoutingEvalTraceEntry]
-
-    private var matchedSourcesDescription: String {
-        if routingDecision.matchedSources.isEmpty {
-            return "  <none>"
-        }
-
-        return routingDecision.matchedSources.map { matchedSource in
-            "  \(matchedSource.targetMode.rawValue)"
-        }.joined(separator: "\n")
-    }
-
-    var consoleBlock: String {
-        """
-
-        >>> Prompt variant: \(variant.name)
-        Rationale:
-        \(variant.rationale)
-        Prompt:
-        \(variant.body)
-        Output:
-        \(finalOutput)
-        """
-    }
-
-    var rendered: String {
-        let traceSection: String
-        if trace.isEmpty {
-            traceSection = "Missing generation trace"
-        } else {
-            traceSection = trace.enumerated().map { index, entry in
-                """
-                Call \(index + 1) system prompt:
-                \(entry.systemPrompt)
-
-                Call \(index + 1) body:
-                \(entry.prompt)
-
-                Call \(index + 1) output:
-                \(entry.output)
-                """
-            }.joined(separator: "\n\n")
-        }
-
-        return """
-        # \(variant.name)
-
-        Rationale:
-        \(variant.rationale)
-
-        Dictated request:
-        \(dictatedRequest)
-
-        Prior transcript:
-        \(priorTranscript)
-
-        Routing decision:
-        - decisionSource: \(String(describing: routingDecision.decisionSource))
-        Matched sources:
-        \(matchedSourcesDescription)
-
-        Generation trace:
-        \(traceSection)
-        """
-    }
-}
-
-private struct RealModelRoutingEvalTraceEntry {
-    let prompt: String
-    let systemPrompt: String
-    let output: String
-}
-
-private struct RealModelRoutingEvalReport {
-    let scenario: RealModelRoutingEvalScenario
-    let decision: AssistantContextRoutingDecision
-    let finalPrompt: String
-    let finalOutput: String
-    let trace: [RealModelRoutingEvalTraceEntry]
-
-    private var classifierTrace: [RealModelRoutingEvalTraceEntry] {
-        Array(trace.dropLast())
-    }
-
-    private var finalGenerationTrace: RealModelRoutingEvalTraceEntry? {
-        trace.last
-    }
-
-    private var matchedSourcesDescription: String {
-        if decision.matchedSources.isEmpty {
-            return "  <none>"
-        }
-
-        return decision.matchedSources.map { matchedSource in
-            "  \(matchedSource.targetMode.rawValue)"
-        }.joined(separator: "\n")
-    }
-
-    var consoleBlock: String {
-        """
-
-        >>> Scenario: \(scenario.name)
-        Expected behavior:
-        \(scenario.expectedBehavior)
-        Decision:
-          decisionSource: \(String(describing: decision.decisionSource))
-        Matched sources:
-        \(matchedSourcesDescription)
-        Final prompt:
-        \(finalPrompt)
-        Final output:
-        \(finalOutput)
-        """
-    }
-
-    var rendered: String {
-        let selectedText = scenario.selectedText ?? "<nil>"
-        let clipboardText = scenario.clipboardText ?? "<nil>"
-        let lastTranscription = scenario.lastTranscription ?? "<nil>"
-        let classifierSection: String
-
-        if classifierTrace.isEmpty {
-            classifierSection = "None"
-        } else {
-            classifierSection = classifierTrace.enumerated().map { index, entry in
-                """
-                Call \(index + 1) prompt:
-                \(entry.prompt)
-
-                Call \(index + 1) output:
-                \(entry.output)
-                """
-            }.joined(separator: "\n\n")
-        }
-
-        let finalCallSection: String
-        if let finalGenerationTrace {
-            finalCallSection = """
-            Prompt:
-            \(finalGenerationTrace.prompt)
-
-            Output:
-            \(finalGenerationTrace.output)
-            """
-        } else {
-            finalCallSection = "Missing final generation call"
-        }
-
-        return """
-        # \(scenario.name)
-
-        Expected behavior:
-        \(scenario.expectedBehavior)
-
-        Dictated content:
-        \(scenario.dictatedContent)
-
-        Available context:
-        - selectedText: \(selectedText)
-        - clipboardText: \(clipboardText)
-        - lastTranscription: \(lastTranscription)
-
-        Routing decision:
-        - decisionSource: \(String(describing: decision.decisionSource))
-        Matched sources:
-        \(matchedSourcesDescription)
-
-        Classifier trace:
-        \(classifierSection)
-
-        Final generation:
-        \(finalCallSection)
-        """
-    }
-}
-
-private actor RecordingRealModelRewriter: Rewriting {
-    private let base: any Rewriting
-    private var entries: [RealModelRoutingEvalTraceEntry] = []
-
-    init(base: any Rewriting) {
-        self.base = base
-    }
-
-    func reset() {
-        entries.removeAll()
-    }
-
-    func trace() -> [RealModelRoutingEvalTraceEntry] {
-        entries
-    }
-
-    func setTier(_ newTier: RewriteModelTier) async {
-        await base.setTier(newTier)
-    }
-
-    func prewarm() async throws {
-        try await base.prewarm()
-    }
-
-    func rewrite(body: String, instructions: String, promptPrefix: String) async throws -> String {
-        try await base.rewrite(body: body, instructions: instructions, promptPrefix: promptPrefix)
-    }
-
-    func rewrite(body: String, instructions: String) async throws -> String {
-        try await base.rewrite(body: body, instructions: instructions)
-    }
-
-    func generate(prompt: String, systemPrompt: String) async throws -> String {
-        let output = try await base.generate(prompt: prompt, systemPrompt: systemPrompt)
-        entries.append(
-            RealModelRoutingEvalTraceEntry(
-                prompt: prompt,
-                systemPrompt: systemPrompt,
-                output: output
-            )
-        )
-        return output
-    }
-
-    func generate(
-        prompt: String,
-        systemPrompt: String,
-        images: [UserInput.Image]
-    ) async throws -> String {
-        let output = try await base.generate(
-            prompt: prompt,
-            systemPrompt: systemPrompt,
-            images: images
-        )
-        entries.append(
-            RealModelRoutingEvalTraceEntry(
-                prompt: prompt,
-                systemPrompt: systemPrompt,
-                output: output
-            )
-        )
-        return output
-    }
-
-    func loadedTier() async -> RewriteModelTier? {
-        await base.loadedTier()
-    }
-
-    func scheduleIdleUnload(afterNanoseconds duration: UInt64) async {
-        await base.scheduleIdleUnload(afterNanoseconds: duration)
-    }
-
-    func cancelScheduledUnload() async {
-        await base.cancelScheduledUnload()
-    }
-
-    func unload() async {
-        await base.unload()
-    }
-
-    func deleteDownloadedModel(for tier: RewriteModelTier) async throws {
-        try await base.deleteDownloadedModel(for: tier)
+        XCTAssertEqual(rewriter.generateCallCount, 1)
+        let prompt = try XCTUnwrap(rewriter.lastGeneratePrompt)
+        XCTAssertTrue(prompt.hasPrefix("User request:\nbuddy make my last transcription sound much more polite"))
+        XCTAssertTrue(prompt.contains("Previous dictation:\nHey Sarah, these mock-ups are horrific. Did you even try?"))
+        XCTAssertFalse(prompt.contains("Selected text:"))
+        XCTAssertFalse(prompt.contains("Copied text (clipboard):"))
     }
 }
 
@@ -4602,20 +3053,20 @@ private struct StubReadinessProvider: ReadinessProviding {
 }
 
 @MainActor
-private final class StubWhisperModelLoadState: WhisperModelLoadStateProviding {
-    @Published var phase: WhisperModelLoadState.Phase
+private final class StubTranscriptionModelLoadState: TranscriptionModelLoadStateProviding {
+    @Published var phase: TranscriptionModelLoadState.Phase
 
-    init(phase: WhisperModelLoadState.Phase = .idle) {
+    init(phase: TranscriptionModelLoadState.Phase = .ready(model: .parakeetV2)) {
         self.phase = phase
     }
 
-    var phasePublisher: AnyPublisher<WhisperModelLoadState.Phase, Never> {
+    var phasePublisher: AnyPublisher<TranscriptionModelLoadState.Phase, Never> {
         $phase.eraseToAnyPublisher()
     }
 }
 
-/// Mock transcriber scoped to ActivationStoreTests to avoid conflict with WhisperServiceTests.MockWhisperTranscriber
-final class ActivationStoreMockTranscriber: WhisperTranscribing, @unchecked Sendable {
+/// Mock transcriber scoped to ActivationStoreTests to avoid conflict with TranscriptionServiceTests.MockTranscriber
+final class ActivationStoreMockTranscriber: SpeechTranscribing, @unchecked Sendable {
     enum MockResult {
         case success(String)
         case failure(Error)
@@ -4637,7 +3088,7 @@ final class ActivationStoreMockTranscriber: WhisperTranscribing, @unchecked Send
     }
 }
 
-final class SequentialMockTranscriber: WhisperTranscribing, @unchecked Sendable {
+final class SequentialMockTranscriber: SpeechTranscribing, @unchecked Sendable {
     private let results: [ActivationStoreMockTranscriber.MockResult]
     private var callIndex = 0
 
@@ -4655,7 +3106,7 @@ final class SequentialMockTranscriber: WhisperTranscribing, @unchecked Sendable 
     }
 }
 
-final class DelayedWhisperTranscriber: WhisperTranscribing, @unchecked Sendable {
+final class DelayedTranscriber: SpeechTranscribing, @unchecked Sendable {
     private let delayNanoseconds: UInt64
     private let result: ActivationStoreMockTranscriber.MockResult
 
@@ -4675,7 +3126,7 @@ final class DelayedWhisperTranscriber: WhisperTranscribing, @unchecked Sendable 
     }
 }
 
-final class DelayedPrepareWhisperTranscriber: WhisperTranscribing, @unchecked Sendable {
+final class DelayedPrepareTranscriber: SpeechTranscribing, @unchecked Sendable {
     private let prepareDelayNanoseconds: UInt64
     private let result: ActivationStoreMockTranscriber.MockResult
 
@@ -4687,7 +3138,7 @@ final class DelayedPrepareWhisperTranscriber: WhisperTranscribing, @unchecked Se
         self.result = result
     }
 
-    func prepare(model: WhisperModelChoice) async throws {
+    func prepare(model: TranscriptionModelChoice) async throws {
         try await Task.sleep(nanoseconds: prepareDelayNanoseconds)
     }
 
@@ -4701,7 +3152,7 @@ final class DelayedPrepareWhisperTranscriber: WhisperTranscribing, @unchecked Se
     }
 }
 
-actor FinalizationAwareWhisperTranscriber: WhisperTranscribing {
+actor FinalizationAwareTranscriber: SpeechTranscribing {
     private let resultText: String
     private var observedFinalization = false
 
@@ -4721,11 +3172,11 @@ actor FinalizationAwareWhisperTranscriber: WhisperTranscribing {
     }
 }
 
-/// A `WhisperTranscribing` mock whose `transcribe(samples:)` suspends on a
+/// A `SpeechTranscribing` mock whose `transcribe(samples:)` suspends on a
 /// continuation until the test calls `release(with:)`, so tests can pause the
 /// pipeline mid-`.processing` (deterministically, via `waitUntilStarted()`)
 /// and act — e.g. clear collected attachments — before letting it continue.
-actor GatedWhisperTranscriber: WhisperTranscribing {
+actor GatedTranscriber: SpeechTranscribing {
     private var continuation: CheckedContinuation<String, Error>?
     private var startContinuation: CheckedContinuation<Void, Never>?
     private var hasStarted = false
@@ -4970,13 +3421,13 @@ final class SequenceRecordingPasteService: PasteServicing {
 
 /// Stub accumulator returns minimal samples to satisfy the transcription pipeline
 class StubBufferAccumulator: AudioBufferAccumulator {
-    override func convertToWhisperFormat() throws -> [Float] {
+    override func convertToTranscriptionFormat() throws -> [Float] {
         return [0.0, 0.0, 0.0] // non-empty, won't throw emptyBuffers
     }
 }
 
 class OverflowingAccumulator: StubBufferAccumulator {
-    override func convertToWhisperFormat() throws -> [Float] {
+    override func convertToTranscriptionFormat() throws -> [Float] {
         throw AudioBufferAccumulatorError.overflow
     }
 }
@@ -4990,7 +3441,7 @@ class TrackingBufferAccumulator: StubBufferAccumulator {
     }
 }
 
-final class FixedWhisperSamplesAccumulator: AudioBufferAccumulator {
+final class FixedTranscriptionSamplesAccumulator: AudioBufferAccumulator {
     private let fixedSamples: [Float]
 
     init(samples: [Float]) {
@@ -4998,7 +3449,7 @@ final class FixedWhisperSamplesAccumulator: AudioBufferAccumulator {
         super.init()
     }
 
-    override func convertToWhisperFormat() throws -> [Float] {
+    override func convertToTranscriptionFormat() throws -> [Float] {
         fixedSamples
     }
 }
@@ -5007,7 +3458,7 @@ final class ResetHookTracker {
     var callCount = 0
 }
 
-actor CapturingWhisperTranscriber: WhisperTranscribing {
+actor CapturingTranscriber: SpeechTranscribing {
     private let resultText: String
     private var lastSeenSamples: [Float]?
 
@@ -5027,56 +3478,22 @@ actor CapturingWhisperTranscriber: WhisperTranscribing {
 
 final class MockRewriter: Rewriting, @unchecked Sendable {
     enum MockResult { case success(String); case failure(Error) }
-    enum CalledOverload: Equatable { case instructionsOverload, generateOverload }
+    enum CalledOverload: Equatable { case generateOverload }
     private let result: MockResult
     var generateResult: MockResult?
     var queuedGenerateResults: [MockResult] = []
-    private(set) var lastBody: String?
-    private(set) var lastInstructions: String?
-    private(set) var lastPromptPrefix: String?
     private(set) var lastCalledOverload: CalledOverload?
     private(set) var generateCallCount = 0
     private(set) var lastGeneratePrompt: String?
     private(set) var lastGenerateSystemPrompt: String?
-    private(set) var lastGenerateImageCount = 0
-    private(set) var generateImageCounts: [Int] = []
     private(set) var generatePrompts: [String] = []
     private(set) var generateSystemPrompts: [String] = []
-    private(set) var setTierCalls: [RewriteModelTier] = []
-    private(set) var prewarmCallCount = 0
-    private(set) var scheduledIdleUnloadDurations: [UInt64] = []
-    private(set) var cancelScheduledUnloadCallCount = 0
     init(result: MockResult) { self.result = result }
-    func setTier(_ newTier: RewriteModelTier) async {
-        setTierCalls.append(newTier)
-    }
-    func prewarm() async throws {
-        prewarmCallCount += 1
-    }
-    func rewrite(body: String, instructions: String, promptPrefix: String) async throws -> String {
-        lastCalledOverload = .instructionsOverload
-        lastBody = body
-        lastInstructions = instructions
-        lastPromptPrefix = promptPrefix
-        switch result {
-        case .success(let text): return text
-        case .failure(let error): throw error
-        }
-    }
     func generate(prompt: String, systemPrompt: String) async throws -> String {
-        try await generate(prompt: prompt, systemPrompt: systemPrompt, images: [])
-    }
-    func generate(
-        prompt: String,
-        systemPrompt: String,
-        images: [UserInput.Image]
-    ) async throws -> String {
         generateCallCount += 1
         lastCalledOverload = .generateOverload
         lastGeneratePrompt = prompt
         lastGenerateSystemPrompt = systemPrompt
-        lastGenerateImageCount = images.count
-        generateImageCounts.append(images.count)
         generatePrompts.append(prompt)
         generateSystemPrompts.append(systemPrompt)
         let effectiveResult: MockResult
@@ -5089,12 +3506,6 @@ final class MockRewriter: Rewriting, @unchecked Sendable {
         case .success(let text): return text
         case .failure(let error): throw error
         }
-    }
-    func scheduleIdleUnload(afterNanoseconds duration: UInt64) async {
-        scheduledIdleUnloadDurations.append(duration)
-    }
-    func cancelScheduledUnload() async {
-        cancelScheduledUnloadCallCount += 1
     }
 }
 
@@ -5122,60 +3533,13 @@ final class DelayedRewriter: Rewriting, @unchecked Sendable {
         }
     }
 
-    func rewrite(body: String, instructions: String, promptPrefix: String) async throws -> String {
-        try await Task.sleep(nanoseconds: delayNanoseconds)
-        let output = try complete()
-        timingLock.lock()
-        _lastCompletionUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
-        timingLock.unlock()
-        return output
-    }
-
     func generate(prompt: String, systemPrompt: String) async throws -> String {
-        try await generate(prompt: prompt, systemPrompt: systemPrompt, images: [])
-    }
-
-    func generate(
-        prompt: String,
-        systemPrompt: String,
-        images _: [UserInput.Image]
-    ) async throws -> String {
         try await Task.sleep(nanoseconds: delayNanoseconds)
         let output = try complete()
         timingLock.lock()
         _lastCompletionUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
         timingLock.unlock()
         return output
-    }
-}
-
-private actor NoContextRouter: AssistantContextRouting {
-    func route(
-        request _: String,
-        availableSources: ExternalTextSourceContext
-    ) async throws -> AssistantContextRoutingDecision {
-        AssistantContextRoutingDecision(
-            matchedSources: [],
-            decisionSource: availableSources.hasAvailableSource ? .modelClassifier : .noAvailableContext
-        )
-    }
-}
-
-private actor ScriptedContextRouter: AssistantContextRouting {
-    private let modes: [AssistantContextTargetMode]
-
-    init(modes: [AssistantContextTargetMode]) {
-        self.modes = modes
-    }
-
-    func route(
-        request _: String,
-        availableSources _: ExternalTextSourceContext
-    ) async throws -> AssistantContextRoutingDecision {
-        AssistantContextRoutingDecision(
-            matchedSources: modes.map { AssistantContextMatchedSource(targetMode: $0) },
-            decisionSource: .modelClassifier
-        )
     }
 }
 
@@ -5483,7 +3847,7 @@ extension ActivationStoreTests {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("Buddy rewrite this professionally")
             ),
-            localRewriter: mockRewriter,
+            rewriter: mockRewriter,
             historyCaptureService: historyCaptureService,
             clipboard: clipboard,
             preferences: preferences,
@@ -5504,7 +3868,6 @@ extension ActivationStoreTests {
 
         XCTAssertTrue(clipboard.attachmentsOnlyWrites.isEmpty)
         XCTAssertTrue(clipboard.textAndAttachmentsWrites.isEmpty)
-        XCTAssertEqual(mockRewriter.lastGenerateImageCount, 0)
 
         let didPersist = try await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             await MainActor.run { historyCaptureService.savedContents.count == 1 }
@@ -5529,7 +3892,7 @@ extension ActivationStoreTests {
             transcriber: ActivationStoreMockTranscriber(
                 result: .success("Buddy rewrite this professionally")
             ),
-            localRewriter: MockRewriter(result: .failure(RewriteError.generationFailed)),
+            rewriter: MockRewriter(result: .failure(RewriteError.cliFailed(.claudeCode, exitCode: 1, detail: "stub failure"))),
             historyCaptureService: historyCaptureService,
             clipboard: clipboard,
             preferences: preferences,
@@ -5547,7 +3910,7 @@ extension ActivationStoreTests {
         store.finish()
         let didFail = try await waitForFailure(
             of: store,
-            reason: .modelError("Rewrite failed: Rewrite generation failed.")
+            reason: .modelError("Rewrite failed: Claude Code failed (exit 1): stub failure")
         )
         XCTAssertTrue(didFail)
 
@@ -6095,7 +4458,7 @@ extension ActivationStoreTests {
         let clipboard = ActivationStoreMockClipboard()
         let image = makeDistinctImageData(36)
         let fileURL = makeDistinctFileURL(31)
-        let transcriber = GatedWhisperTranscriber()
+        let transcriber = GatedTranscriber()
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: transcriber,
@@ -6157,7 +4520,7 @@ extension ActivationStoreTests {
         let clipboard = ActivationStoreMockClipboard()
         let image1 = makeDistinctImageData(37)
         let image2 = makeDistinctImageData(38)
-        let transcriber = GatedWhisperTranscriber()
+        let transcriber = GatedTranscriber()
         let store = makeStore(
             permissionsAuthorized: true,
             transcriber: transcriber,

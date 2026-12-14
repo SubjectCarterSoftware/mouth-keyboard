@@ -195,13 +195,12 @@ struct SetupWindowView: View {
     @ObservedObject var preferences: ShellPreferences
     @ObservedObject var readinessStore: ReadinessStore
     let mode: SetupWindowMode
-    @ObservedObject var modelLoadState = RewriteModelLoadState.shared
-    @ObservedObject var whisperModelLoadState = WhisperModelLoadState.shared
+    @ObservedObject var transcriptionModelLoadState = TranscriptionModelLoadState.shared
     @ObservedObject var activationStore = ActivationStore.shared
     @ObservedObject var audioDeviceService = AudioDeviceService.shared
     @StateObject var assistantSettingsViewModel: AIAssistantSettingsViewModel
     @State var isAdvancedSettingsExpanded = false
-    @StateObject var cloudVM = CloudLLMSettingsViewModel()
+    @StateObject var assistantCLIViewModel: AssistantCLISettingsViewModel
     @State var activeSection: SettingsSection? = .general
     @State var isProgrammaticScroll = false
     @State var sectionTrackingThrottleTask: Task<Void, Never>?
@@ -275,16 +274,8 @@ struct SetupWindowView: View {
         }
     }
 
-    var isAnyModelTransferInFlight: Bool {
-        modelLoadState.phase.downloadProgress != nil || modelLoadState.deletingTier != nil
-    }
-
-    var canManageRewriteModels: Bool {
-        activationStore.state.allowsRewriteModelManagement
-    }
-
-    var isAnyWhisperTransferInFlight: Bool {
-        whisperModelLoadState.phase.isTransferInFlight || whisperModelLoadState.deletingModel != nil
+    var isAnyTranscriptionTransferInFlight: Bool {
+        transcriptionModelLoadState.phase.isTransferInFlight || transcriptionModelLoadState.deletingModel != nil
     }
 
     var isGeneralSectionCustomized: Bool {
@@ -469,8 +460,8 @@ struct SetupWindowView: View {
         )
     }
 
-    var speechEngineStatus: WhisperModelLoadState.ModelStatus {
-        whisperModelLoadState.status(for: preferences.whisperModel)
+    var speechEngineStatus: TranscriptionModelLoadState.ModelStatus {
+        transcriptionModelLoadState.status(for: preferences.transcriptionModel)
     }
 
     var isSpeechEngineReady: Bool {
@@ -478,30 +469,10 @@ struct SetupWindowView: View {
         return status.isDownloaded && !status.isDownloading && !status.isPrewarming && !status.isLoading && !status.isDeleting
     }
 
-    var selectedBuiltInAssistantTier: RewriteModelTier {
-        preferences.rewriteModelTier
-    }
-
-    var selectedBuiltInAssistantStatus: RewriteModelLoadState.TierStatus {
-        modelLoadState.status(for: selectedBuiltInAssistantTier)
-    }
-
-    var selectedAssistantModelDisplayName: String {
-        selectedBuiltInAssistantTier.displayName
-    }
-
-    var usesLocalAssistantModel: Bool {
-        !preferences.cloudLLMConfig.isEnabled
-    }
-
-    var isLocalAssistantModelReady: Bool {
-        guard usesLocalAssistantModel else { return true }
-        let status = selectedBuiltInAssistantStatus
-        return status.isDownloaded && status.isPrepared && !status.isDownloading && !status.isPrewarming && !status.isDeleting
-    }
-
+    /// Setup only waits on the speech model. The assistant is a CLI the user already
+    /// has, so it never blocks finishing setup.
     var areOnboardingModelsReady: Bool {
-        isSpeechEngineReady && isLocalAssistantModelReady
+        isSpeechEngineReady
     }
 
     var onboardingStepSequence: [OnboardingStep] {
@@ -518,17 +489,6 @@ struct SetupWindowView: View {
 
     func openPermissionRecovery(_ kind: PermissionKind) {
         readinessStore.openRecovery(for: kind)
-    }
-
-    func shortRamGuidance(for tier: RewriteModelTier) -> String {
-        switch tier {
-        case .standard2B:
-            return "Any Mac"
-        case .standard4B:
-            return "8GB+"
-        case .high9B:
-            return "16GB+"
-        }
     }
 
     init(
@@ -551,6 +511,9 @@ struct SetupWindowView: View {
         _assistantSettingsViewModel = StateObject(
             wrappedValue: AIAssistantSettingsViewModel(preferences: preferences)
         )
+        _assistantCLIViewModel = StateObject(
+            wrappedValue: AssistantCLISettingsViewModel(preferences: preferences)
+        )
         _historyVM = StateObject(
             wrappedValue: HistorySettingsViewModel(
                 historyCaptureService: historyCaptureService,
@@ -559,11 +522,6 @@ struct SetupWindowView: View {
         )
     }
 
-    // MARK: - Cloud LLM Settings
-
-    var cloudLLMSettingsSection: some View {
-        CloudLLMSettingsSectionView(preferences: preferences, cloudVM: cloudVM)
-    }
     func chooseAssistantNoteFolder() {
         let panel = NSOpenPanel()
         panel.title = "Choose Note Folder"
@@ -753,10 +711,8 @@ struct SetupWindowView: View {
         .onAppear {
             audioDeviceService.refresh()
             readinessStore.refresh()
-            modelLoadState.refreshStatus()
-            whisperModelLoadState.refreshStatus()
+            transcriptionModelLoadState.refreshStatus()
             configureSetupWindowSize()
-            cloudVM.loadAPIKeyIfNeeded(provider: preferences.cloudLLMConfig.provider)
             synchronizeOnboardingStepIfNeeded()
             persistOnboardingProgress()
             historyVM.reloadEntries()
@@ -774,17 +730,13 @@ struct SetupWindowView: View {
         }
         .onReceive(Timer.publish(every: 3, on: .main, in: .default).autoconnect()) { _ in
             readinessStore.refresh()
-            modelLoadState.refreshStatus()
-            whisperModelLoadState.refreshStatus()
+            transcriptionModelLoadState.refreshStatus()
             if mode != .onboarding {
                 historyVM.reloadEntries()
             }
         }
-        .onChange(of: preferences.rewriteModelTier) { _ in
-            modelLoadState.refreshStatus()
-        }
-        .onChange(of: preferences.whisperModel) { _ in
-            whisperModelLoadState.refreshStatus()
+        .onChange(of: preferences.transcriptionModel) { _ in
+            transcriptionModelLoadState.refreshStatus()
         }
         .onChange(of: preferences.historyFolderPath) { _, _ in
             historyVM.reloadEntries()
@@ -807,9 +759,6 @@ struct SetupWindowView: View {
             if mode == .onboarding, onboardingStep == .permissions, !arePermissionsGranted {
                 readinessStore.refresh()
             }
-        }
-        .onChange(of: preferences.cloudLLMConfig.provider) { _, _ in
-            cloudVM.providerChanged(provider: preferences.cloudLLMConfig.provider)
         }
     }
 }

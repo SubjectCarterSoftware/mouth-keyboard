@@ -51,18 +51,18 @@ final class AudioBufferAccumulatorTests: XCTestCase {
         XCTAssertEqual(accumulator.totalFrameCount, 0)
     }
 
-    func testConvertToWhisperFormatThrowsOnEmptyBuffers() throws {
+    func testConvertToTranscriptionFormatThrowsOnEmptyBuffers() throws {
         let accumulator = AudioBufferAccumulator()
-        XCTAssertThrowsError(try accumulator.convertToWhisperFormat())
+        XCTAssertThrowsError(try accumulator.convertToTranscriptionFormat())
     }
 
-    func testConvertToWhisperFormatReturnsSamples() throws {
+    func testConvertToTranscriptionFormatReturnsSamples() throws {
         let accumulator = AudioBufferAccumulator()
         // 44100 frames at 44100 Hz = 1 second
         // Should resample to 16000 samples at 16kHz
         let buffer = makeBuffer(frameCount: 44100, sampleRate: 44100)
         accumulator.append(buffer)
-        let samples = try accumulator.convertToWhisperFormat()
+        let samples = try accumulator.convertToTranscriptionFormat()
         XCTAssertFalse(samples.isEmpty, "Should return non-empty samples after conversion")
         // Ratio: 16000/44100 ≈ 0.362, so approximately 16000 samples
         let expectedCount = 16000
@@ -88,7 +88,7 @@ final class AudioBufferAccumulatorTests: XCTestCase {
         accumulator.append(buffer)
         accumulator.append(buffer)
 
-        XCTAssertThrowsError(try accumulator.convertToWhisperFormat()) { error in
+        XCTAssertThrowsError(try accumulator.convertToTranscriptionFormat()) { error in
             guard case AudioBufferAccumulatorError.overflow = error else {
                 return XCTFail("Expected overflow error, got \(error)")
             }

@@ -27,8 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self?.activationStore.state == .idle
         },
         isModelWorkInFlight: {
-            WhisperModelLoadState.shared.phase.isTransferInFlight
-                || RewriteModelLoadState.shared.phase.isTransferInFlight
+            TranscriptionModelLoadState.shared.phase.isTransferInFlight
         },
         hasBlockingWindows: { [weak self] in
             guard let self else {
@@ -57,6 +56,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let isUITesting = ProcessInfo.processInfo.arguments.contains("-ui-testing")
+        // As the unit-test host, stay invisible: no setup window, menu bar item,
+        // hotkeys, permission prompts or model downloads on the user's screen.
+        if !isUITesting, ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            NSApp.setActivationPolicy(.prohibited)
+            return
+        }
         if !isUITesting {
             NSApp.setActivationPolicy(.accessory)
         }
@@ -85,24 +90,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             requestMicrophoneThenStartHotkeysIfAllowed()
         }
 
-        do {
-            try WhisperService.deleteLegacyUnsupportedModelFiles()
-        } catch {
-            NSLog("MouthKeyboard: failed to delete legacy Whisper files: \(error.localizedDescription)")
-        }
-
-        // Keep the selected Whisper model downloaded and prewarmed for first use.
+        // Keep the selected transcription model downloaded and prewarmed for first use.
         // Prewarming triggers CoreML compilation so the first activation is instant.
-        if !WhisperService.isModelDownloaded(preferences.whisperModel) {
-            WhisperModelLoadState.shared.startDownload(for: preferences.whisperModel)
-        }
-
-        // Keep the selected local assistant tier ready for first use.
-        if !LocalRewriteService.isModelPrepared(preferences.rewriteModelTier) {
-            RewriteModelLoadState.shared.startDownload(
-                for: preferences.rewriteModelTier,
-                prewarmAfterDownload: true
-            )
+        if !TranscriptionService.isModelDownloaded(preferences.transcriptionModel) {
+            TranscriptionModelLoadState.shared.startDownload(for: preferences.transcriptionModel)
         }
 
         audioCaptureService.onCaptureFailure = { [weak self] error in

@@ -625,8 +625,8 @@ struct RecordingPillView: View {
         .clipShape(Capsule(style: .continuous))
     }
 
-    private func modelDownloadingContent(model: WhisperModelChoice, progress: Double) -> some View {
-        let clampedProgress = min(max(progress, 0), 1)
+    private func modelDownloadingContent(model: TranscriptionModelChoice, progress: Double?) -> some View {
+        let clampedProgress = progress.map { min(max($0, 0), 1) }
 
         return HStack(spacing: 10) {
             Image(systemName: "arrow.down.circle.fill")
@@ -639,16 +639,25 @@ struct RecordingPillView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
 
-                ProgressView(value: clampedProgress)
-                    .progressViewStyle(.linear)
-                    .tint(Color.accentColor)
-                    .controlSize(.small)
+                if let clampedProgress {
+                    ProgressView(value: clampedProgress)
+                        .progressViewStyle(.linear)
+                        .tint(Color.accentColor)
+                        .controlSize(.small)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(Color.accentColor)
+                        .controlSize(.small)
+                }
             }
 
-            Text("\(Int(clampedProgress * 100))%")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            if let clampedProgress {
+                Text("\(Int(clampedProgress * 100))%")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
         }
         .padding(.horizontal, 12)
         .frame(width: 220, height: 44)
@@ -657,7 +666,7 @@ struct RecordingPillView: View {
         .preferredColorScheme(.dark)
     }
 
-    private func modelPrewarmingContent(model: WhisperModelChoice) -> some View {
+    private func modelPrewarmingContent(model: TranscriptionModelChoice) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "cpu")
                 .font(.system(size: 14, weight: .semibold))
@@ -1367,7 +1376,7 @@ private struct RecordingTimerConceptPreviewCanvas: View {
 #Preview("Model Downloading") {
     RecordingPillView(
         levelMonitor: AudioLevelMonitor(),
-        recordingState: .modelDownloading(model: .mediumEN, progress: 0.42)
+        recordingState: .modelDownloading(model: .parakeetV2, progress: 0.42)
     )
 }
 

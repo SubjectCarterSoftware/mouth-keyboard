@@ -497,17 +497,17 @@ extension SetupWindowView {
 
                             Spacer()
 
-                            Text("Select a downloaded model. Use the icon to download it or remove its files.")
+                            Text("Use the icon to download the model (about 0.5 GB) or remove its files.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.trailing)
                         }
 
-                        ForEach(WhisperModelChoice.allCases) { model in
-                            whisperModelRow(for: model)
+                        ForEach(TranscriptionModelChoice.allCases) { model in
+                            transcriptionModelRow(for: model)
                         }
 
-                        if case .failed(_, let message) = whisperModelLoadState.phase {
+                        if case .failed(_, let message) = transcriptionModelLoadState.phase {
                             Text(message)
                                 .font(.caption)
                                 .foregroundStyle(.red)
@@ -517,42 +517,10 @@ extension SetupWindowView {
                     Divider()
                         .overlay(Color.white.opacity(0.08))
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text("Assistant Model")
-                                .font(.body)
-
-                            Spacer()
-
-                            Text("Select a downloaded built-in local model, or use the cloud / localhost provider below.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.trailing)
-                        }
-
-                        ForEach(RewriteModelTier.allCases) { tier in
-                            rewriteModelRow(for: tier)
-                        }
-
-                        if case .failed(_, let message) = modelLoadState.phase {
-                            Text(message)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-
-                        if !canManageRewriteModels {
-                            Text("Wait for the current recording or transcription to finish before downloading, deleting, or switching assistant models.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .opacity(preferences.cloudLLMConfig.isEnabled ? 0.5 : 1.0)
-                    .disabled(preferences.cloudLLMConfig.isEnabled)
-
-                    Divider()
-                        .overlay(Color.white.opacity(0.08))
-
-                    cloudLLMSettingsSection
+                    AssistantCLISettingsSectionView(
+                        preferences: preferences,
+                        viewModel: assistantCLIViewModel
+                    )
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 20)

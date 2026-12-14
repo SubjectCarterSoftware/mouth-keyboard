@@ -17,8 +17,8 @@ final class AIAssistantSettingsViewModel: ObservableObject {
     }
 
     typealias TranscriptCapture = @MainActor () async throws -> String?
-    typealias PrepareWhisperModel = @MainActor () async -> Bool
-    typealias WhisperUnloadAction = @MainActor () -> Void
+    typealias PrepareTranscriptionModel = @MainActor () async -> Bool
+    typealias TranscriptionUnloadAction = @MainActor () -> Void
 
     @Published private(set) var activeName: String = AssistantDefaults.defaultAssistantName
     @Published private(set) var pendingRecordedName: String?
@@ -30,9 +30,9 @@ final class AIAssistantSettingsViewModel: ObservableObject {
 
     private let preferences: ShellPreferences
     private let transcriptCapture: TranscriptCapture
-    private let prepareWhisperModel: PrepareWhisperModel
-    private let scheduleWhisperIdleUnload: WhisperUnloadAction
-    private let cancelWhisperIdleUnload: WhisperUnloadAction
+    private let prepareTranscriptionModel: PrepareTranscriptionModel
+    private let scheduleTranscriptionIdleUnload: TranscriptionUnloadAction
+    private let cancelTranscriptionIdleUnload: TranscriptionUnloadAction
     private var cancellables = Set<AnyCancellable>()
     private var warmupTask: Task<Void, Never>?
     private var recordingTask: Task<Void, Never>?
@@ -50,35 +50,35 @@ final class AIAssistantSettingsViewModel: ObservableObject {
     init(
         preferences: ShellPreferences,
         transcriptCapture: TranscriptCapture? = nil,
-        prepareWhisperModel: PrepareWhisperModel? = nil,
-        scheduleWhisperIdleUnload: WhisperUnloadAction? = nil,
-        cancelWhisperIdleUnload: WhisperUnloadAction? = nil
+        prepareTranscriptionModel: PrepareTranscriptionModel? = nil,
+        scheduleTranscriptionIdleUnload: TranscriptionUnloadAction? = nil,
+        cancelTranscriptionIdleUnload: TranscriptionUnloadAction? = nil
     ) {
         self.preferences = preferences
         self.transcriptCapture = transcriptCapture ?? {
             let capturer = LiveCalibrationSampleCapturer()
             return try await capturer.captureTranscript()
         }
-        self.prepareWhisperModel = prepareWhisperModel ?? { [preferences] in
+        self.prepareTranscriptionModel = prepareTranscriptionModel ?? { [preferences] in
             do {
-                try await WhisperService.shared.prepare(model: preferences.whisperModel)
-                WhisperModelLoadState.shared.refreshStatus()
+                try await TranscriptionService.shared.prepare(model: preferences.transcriptionModel)
+                TranscriptionModelLoadState.shared.refreshStatus()
                 return true
             } catch {
-                WhisperModelLoadState.shared.refreshStatus()
+                TranscriptionModelLoadState.shared.refreshStatus()
                 return false
             }
         }
-        self.scheduleWhisperIdleUnload = scheduleWhisperIdleUnload ?? {
+        self.scheduleTranscriptionIdleUnload = scheduleTranscriptionIdleUnload ?? {
             Task {
-                await WhisperService.shared.scheduleIdleUnload(
-                    afterNanoseconds: WhisperService.idleUnloadDelayNanoseconds
+                await TranscriptionService.shared.scheduleIdleUnload(
+                    afterNanoseconds: TranscriptionService.idleUnloadDelayNanoseconds
                 )
             }
         }
-        self.cancelWhisperIdleUnload = cancelWhisperIdleUnload ?? {
+        self.cancelTranscriptionIdleUnload = cancelTranscriptionIdleUnload ?? {
             Task {
-                await WhisperService.shared.cancelScheduledUnload()
+                await TranscriptionService.shared.cancelScheduledUnload()
             }
         }
         updateFromProfile(preferences.activeTriggerProfile)
@@ -99,7 +99,7 @@ final class AIAssistantSettingsViewModel: ObservableObject {
     func showRecordControl() {
         guard renameState == .idle else { return }
         warmupTask?.cancel()
-        cancelWhisperIdleUnload()
+        cancelTranscriptionIdleUnload()
         captureMessage = nil
         isRecordControlPresented = true
         isPreparingRecordControl = true
@@ -107,7 +107,7 @@ final class AIAssistantSettingsViewModel: ObservableObject {
         warmupTask = Task { [weak self] in
             guard let self else { return }
 
-            let didPrepare = await self.prepareWhisperModel()
+            let didPrepare = await self.prepareTranscriptionModel()
             guard !Task.isCancelled else { return }
 
             self.isPreparingRecordControl = false
@@ -123,7 +123,7 @@ final class AIAssistantSettingsViewModel: ObservableObject {
     func startRecording() {
         guard renameState == .idle, !isPreparingRecordControl else { return }
         recordingTask?.cancel()
-        cancelWhisperIdleUnload()
+        cancelTranscriptionIdleUnload()
         recordingSessionID = UUID()
         let sessionID = recordingSessionID
 
@@ -136,7 +136,7 @@ final class AIAssistantSettingsViewModel: ObservableObject {
         recordingTask = Task { [weak self] in
             guard let self else { return }
 
-            let didPrepare = await self.prepareWhisperModel()
+            let didPrepare = await self.prepareTranscriptionModel()
             guard self.recordingSessionID == sessionID else { return }
 
             guard didPrepare else {
@@ -208,7 +208,7 @@ final class AIAssistantSettingsViewModel: ObservableObject {
         if renameState != .submitting {
             renameState = .idle
         }
-        scheduleWhisperIdleUnload()
+        scheduleTranscriptionIdleUnload()
     }
 
     func handleSettingsDismissed() {

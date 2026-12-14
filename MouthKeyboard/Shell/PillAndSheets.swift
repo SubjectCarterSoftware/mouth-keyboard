@@ -35,9 +35,9 @@ struct AssistantSystemPromptSheet: View {
                 }
 
                 Button("Reset") {
-                    prompt = LocalRewriteService.defaultAssistantSystemPromptTemplate
+                    prompt = AssistantPrompts.defaultAssistantSystemPromptTemplate
                 }
-                .disabled(prompt == LocalRewriteService.defaultAssistantSystemPromptTemplate)
+                .disabled(prompt == AssistantPrompts.defaultAssistantSystemPromptTemplate)
                 .accessibilityIdentifier("setupWindow.rewriteSystemPrompt.reset")
 
                 Spacer()

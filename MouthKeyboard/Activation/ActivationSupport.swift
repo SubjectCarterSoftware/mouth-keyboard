@@ -96,13 +96,13 @@ protocol ReadinessProviding {
 extension ReadinessStore: ReadinessProviding {}
 
 @MainActor
-protocol WhisperModelLoadStateProviding: AnyObject {
-    var phase: WhisperModelLoadState.Phase { get }
-    var phasePublisher: AnyPublisher<WhisperModelLoadState.Phase, Never> { get }
+protocol TranscriptionModelLoadStateProviding: AnyObject {
+    var phase: TranscriptionModelLoadState.Phase { get }
+    var phasePublisher: AnyPublisher<TranscriptionModelLoadState.Phase, Never> { get }
 }
 
-extension WhisperModelLoadState: WhisperModelLoadStateProviding {
-    var phasePublisher: AnyPublisher<WhisperModelLoadState.Phase, Never> {
+extension TranscriptionModelLoadState: TranscriptionModelLoadStateProviding {
+    var phasePublisher: AnyPublisher<TranscriptionModelLoadState.Phase, Never> {
         $phase.eraseToAnyPublisher()
     }
 }

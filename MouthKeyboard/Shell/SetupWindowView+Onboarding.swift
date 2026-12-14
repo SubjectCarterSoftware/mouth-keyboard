@@ -4,11 +4,11 @@ import SwiftUI
 // MARK: - Onboarding flow
 
 extension SetupWindowView {
-    /// The Try It Out subtitle reflects whether the local models are still
+    /// The Try It Out subtitle reflects whether the speech model is still
     /// preparing, since the tryout is gated on readiness.
     var currentOnboardingSubtitle: String {
         if onboardingStep == .speechEngine, !areOnboardingModelsReady {
-            return "Hang tight — getting your local models ready. You can try it out the moment they're done."
+            return "Hang tight — getting your speech model ready. You can try it out the moment it's done."
         }
         return onboardingStep.subtitle
     }

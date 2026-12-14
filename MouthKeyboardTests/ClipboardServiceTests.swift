@@ -89,6 +89,15 @@ final class ClipboardServiceTests: XCTestCase {
         XCTAssertEqual(service.readCollectableAttachments(), [])
     }
 
+    func testSnapshotOmitsPlainTextForConcealedItem() {
+        let item = NSPasteboardItem()
+        item.setString("hunter2-super-secret", forType: .string)
+        item.setString("1", forType: ClipboardService.concealedType)
+        XCTAssertTrue(testPasteboard.writeObjects([item]))
+
+        XCTAssertNil(service.snapshotCurrentClipboard().plainText)
+    }
+
     func testConcealedCopyIsRejected() {
         let item = NSPasteboardItem()
         item.setData(makeTestPNGData(), forType: .png)

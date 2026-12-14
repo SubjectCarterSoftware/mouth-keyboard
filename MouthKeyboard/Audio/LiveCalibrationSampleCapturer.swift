@@ -3,14 +3,14 @@ import Foundation
 @MainActor
 final class LiveCalibrationSampleCapturer {
     private let capture: AudioCaptureService
-    private let whisper: any WhisperTranscribing
+    private let transcription: any SpeechTranscribing
 
     init(
         capture: AudioCaptureService = .shared,
-        whisper: any WhisperTranscribing = WhisperService.shared
+        transcription: any SpeechTranscribing = TranscriptionService.shared
     ) {
         self.capture = capture
-        self.whisper = whisper
+        self.transcription = transcription
     }
 
     func captureTranscript() async throws -> String? {
@@ -36,7 +36,7 @@ final class LiveCalibrationSampleCapturer {
 
         let samples: [Float]
         do {
-            samples = try accumulator.convertToWhisperFormat()
+            samples = try accumulator.convertToTranscriptionFormat()
         } catch AudioBufferAccumulatorError.emptyBuffers {
             return nil
         } catch {
@@ -44,14 +44,14 @@ final class LiveCalibrationSampleCapturer {
         }
 
         if manuallyStopped {
-            let whisperRef = whisper
+            let transcriptionRef = transcription
             return await Task.detached {
-                try? await whisperRef.transcribe(samples: samples)
+                try? await transcriptionRef.transcribe(samples: samples)
             }.value
         }
 
         do {
-            return try await whisper.transcribe(samples: samples)
+            return try await transcription.transcribe(samples: samples)
         } catch TranscriptionError.noSpeechDetected {
             return nil
         } catch {

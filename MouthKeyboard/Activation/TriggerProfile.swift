@@ -52,7 +52,7 @@ struct TriggerProfile: Equatable, Codable {
     }
 
     /// All names the trigger parser should match — canonical name plus any aliases.
-    /// For the default profile this includes hardcoded Whisper transcription variants.
+    /// For the default profile this includes hardcoded speech-recognition variants.
     var allCanonicalNames: [String] {
         switch activeProfile {
         case .default:

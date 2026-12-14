@@ -24,8 +24,8 @@ Mouth Keyboard turns speech into text anywhere on your Mac. Use it as plain dict
 
 ## Features
 
-- Local Whisper models for transcription
-- Local LLMs for assistant actions
+- Local Parakeet model (via FluidAudio, on the Neural Engine) for transcription
+- Assistant actions run through a signed-in command-line agent you already have: Claude Code, Codex, or Antigravity
 - Context pass-through from copied text, selected text, and the last transcript
 - Local history tracking
 - Note saving
@@ -48,6 +48,8 @@ Use your shortcut, speak, and release. Mouth Keyboard transcribes locally and se
 
 Say "buddy" anywhere in the message when you want the assistant to rewrite or refine the transcript before output.
 
+The assistant runs through a command-line agent that is already installed and signed in on your Mac: Claude Code (`claude`), Codex (`codex`), or Antigravity (`agy`). Pick one under **Settings → Advanced → Assistant CLI**, along with its model, thinking level and access. "No access" (text in, text out) is the default and recommended. The settings screen shows the exact command it runs, lets you edit it, and has a Test button. Each request starts the CLI once, sends your text and the instructions on standard input, and waits up to 30 seconds. If the CLI is missing, signed out, or too slow, the raw transcript is pasted instead.
+
 While recording, click the Screenshot button (or press your **Take screenshot** key) to trigger macOS's own region screenshot, the same as pressing Cmd+Ctrl+Shift+4. Drag to copy a region to the clipboard and queue one screenshot, or press Escape to cancel. No Screen Recording permission is needed. This relies on the system "Copy picture of selected area to the clipboard" shortcut being enabled (System Settings → Keyboard → Keyboard Shortcuts → Screenshots) and on the Accessibility permission that auto-paste already uses. Voice recording continues during selection. Set **Take screenshot** in **Settings → Hotkeys** to use a single key or a key combination; the shortcut is active only during recording and is unassigned by default. If you finish recording during selection, the app waits for the capture or cancellation before processing your transcript.
 
 While recording, click the orange Restart button (or press Ctrl-R, which you can change under **Settings → Hotkeys**; it is active only during recording) to discard what you have said so far and keep recording. Screenshots you have already copied are kept. On the Done pill, **Copy** copies the text and **Copy screenshots** copies the collected images or files.
@@ -58,8 +60,8 @@ First-launch setup sets the screenshot key on its **Shortcuts** step. It is opti
 
 - Audio is captured only while you are recording.
 - Transcription runs locally on your Mac.
-- Cloud requests are never made unless you enable a cloud rewrite provider.
-- Cloud API keys are stored in the macOS Keychain.
+- Plain dictation never leaves your Mac. Assistant requests send their text to the signed-in CLI you pick (Claude Code, Codex, or Antigravity), which sends it to that vendor under your own account.
+- Mouth Keyboard stores no API keys.
 
 See [PRIVACY.md](PRIVACY.md) for details.
 

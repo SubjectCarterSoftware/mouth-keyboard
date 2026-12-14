@@ -2,8 +2,8 @@ enum RecordingState: Equatable {
     case idle
     case recording
     case processing
-    case modelDownloading(model: WhisperModelChoice, progress: Double)
-    case modelPrewarming(model: WhisperModelChoice)
+    case modelDownloading(model: TranscriptionModelChoice, progress: Double?)
+    case modelPrewarming(model: TranscriptionModelChoice)
     case rewriting                                           // NEW: non-terminal, blocks arm()
     case success(text: String, pasted: Bool, rewritten: Bool, noMatchPassthrough: Bool = false, externalTextInjected: Bool = false)
     case failure(reason: FailureReason)
@@ -41,13 +41,6 @@ enum RecordingState: Equatable {
 
     var isSuccess: Bool {
         if case .success = self {
-            return true
-        }
-        return false
-    }
-
-    var allowsRewriteModelManagement: Bool {
-        if case .idle = self {
             return true
         }
         return false

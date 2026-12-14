@@ -91,22 +91,12 @@ extension ActivationStore {
             return nil
         }
 
-        await localRewriteService.cancelScheduledUnload()
-        await configureLocalRewriteServiceSelection()
-        defer {
-            Task { [localRewriteService] in
-                await localRewriteService.scheduleIdleUnload(
-                    afterNanoseconds: Self.rewriteModelIdleUnloadDelay
-                )
-            }
-        }
-
         do {
             let generatedTitle = try await runWithTimeout(
                 nanoseconds: Self.noteTitleGenerationTimeout,
                 step: "Note title generation"
-            ) { [localRewriteService] in
-                try await localRewriteService.generate(
+            ) { [rewriteService] in
+                try await rewriteService.generate(
                     prompt: prompt,
                     systemPrompt: Self.noteTitleSystemPrompt
                 )

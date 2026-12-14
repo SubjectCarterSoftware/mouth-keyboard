@@ -1,10 +1,9 @@
 import AppKit
 import Combine
 import Foundation
-import MLXLMCommon
 
 // `ActivationSoundPlayer`, the `Sleeping`/`SystemSleeper` clock abstraction, and
-// the `ReadinessProviding`/`WhisperModelLoadStateProviding` adapter protocols
+// the `ReadinessProviding`/`TranscriptionModelLoadStateProviding` adapter protocols
 // live in `ActivationSupport.swift`. The transcription/rewrite pipeline, model
 // warmup, and note/history capture are split into `ActivationStore+Pipeline`,
 // `ActivationStore+Models`, and `ActivationStore+Notes`.
@@ -32,8 +31,8 @@ final class ActivationStore: ObservableObject {
     static let shared = ActivationStore(
         preferences: .shared,
         readinessProvider: ReadinessStore.shared,
-        whisperService: WhisperService.shared,
-        localRewriteService: LocalRewriteService.shared,
+        transcriptionService: TranscriptionService.shared,
+        rewriteService: AssistantCLIService.shared,
         noteCaptureService: NoteCaptureService(),
         historyCaptureService: HistoryCaptureService(),
         clipboardService: ClipboardService(),
@@ -78,10 +77,9 @@ final class ActivationStore: ObservableObject {
     // extensions in ActivationStore+Models / +Notes / +Rewrite can reach them.
     let preferences: ShellPreferences
     private let readinessProvider: any ReadinessProviding
-    let whisperModelLoadState: any WhisperModelLoadStateProviding
-    let whisperService: any WhisperTranscribing
-    let localRewriteService: any Rewriting
-    let contextRouter: any AssistantContextRouting
+    let transcriptionModelLoadState: any TranscriptionModelLoadStateProviding
+    let transcriptionService: any SpeechTranscribing
+    let rewriteService: any Rewriting
     let noteCaptureService: any NoteCapturing
     let historyCaptureService: any HistoryCapturing
     private let clipboardService: ClipboardService
@@ -100,19 +98,18 @@ final class ActivationStore: ObservableObject {
     private static let minimumTranscriptionAudioDuration: TimeInterval = 1.0
     private static let appendedTrailingSilenceDuration: TimeInterval = 0.35
     private static let minimumRewritingDisplayDuration: UInt64 = 200_000_000
-    static let whisperModelIdleUnloadDelay: UInt64 = WhisperService.idleUnloadDelayNanoseconds
-    static let rewriteModelIdleUnloadDelay: UInt64 = LocalRewriteService.idleUnloadDelayNanoseconds
-    private static let whisperPrepareTimeout: UInt64 = 20_000_000_000
+    static let transcriptionModelIdleUnloadDelay: UInt64 = TranscriptionService.idleUnloadDelayNanoseconds
+    private static let transcriptionPrepareTimeout: UInt64 = 20_000_000_000
     // Transcription time grows with audio length, so the timeout is a hang-guard
     // that scales with duration rather than a flat ceiling that long recordings
     // would falsely trip. Base covers model warmup + short clips; the per-second
     // allowance is generous enough for slower (e.g. Intel) hardware.
-    private static let whisperTranscriptionBaseTimeout: UInt64 = 45_000_000_000
-    private static let whisperTranscriptionTimeoutPerAudioSecond: UInt64 = 4_000_000_000
-    private static let whisperSampleRate: Double = 16_000
-    // Sized to the 9B tier at near-cap input (~28k tokens), measured at ~90s end-to-end.
-    private static let rewriteTimeout: UInt64 = 120_000_000_000
-    static let minimumDirectAssistantPromptWordLimit = 1_500
+    private static let transcriptionTranscriptionBaseTimeout: UInt64 = 45_000_000_000
+    private static let transcriptionTranscriptionTimeoutPerAudioSecond: UInt64 = 4_000_000_000
+    private static let transcriptionSampleRate: Double = 16_000
+    // Each CLI call has its own 30 s limit; this outer guard only catches a hang
+    // the CLI service itself didn't, so it sits just above it.
+    private static let rewriteTimeout: UInt64 = 40_000_000_000
     private static let lastTranscriptionContextMaxAge: TimeInterval = 30 * 60
     private static let clipboardRestoreDelay: UInt64 = 150_000_000
     // Pastes with attachments carry files, which target apps take longer to
@@ -131,7 +128,7 @@ final class ActivationStore: ObservableObject {
     private static let minimumStartSoundInterval: TimeInterval = 0.15
     private static let successDismissDelay: UInt64 = 10_000_000_000
     private static let successDismissDurationSeconds = TimeInterval(successDismissDelay) / 1_000_000_000
-    static let noteTitleGenerationTimeout: UInt64 = 8_000_000_000
+    static let noteTitleGenerationTimeout: UInt64 = 15_000_000_000
     static let noteTitleSystemPrompt = """
     You create concise note titles.
     Return only a short title of 2 to 6 words.
@@ -190,8 +187,8 @@ final class ActivationStore: ObservableObject {
         self.init(
             preferences: preferences,
             readinessProvider: readinessStore,
-            whisperModelLoadState: WhisperModelLoadState.shared,
-            whisperService: WhisperService(),
+            transcriptionModelLoadState: TranscriptionModelLoadState.shared,
+            transcriptionService: TranscriptionService(),
             noteCaptureService: NoteCaptureService(),
             historyCaptureService: HistoryCaptureService(),
             clipboardService: ClipboardService(),
@@ -204,10 +201,9 @@ final class ActivationStore: ObservableObject {
     init(
         preferences: ShellPreferences,
         readinessProvider: any ReadinessProviding,
-        whisperModelLoadState: any WhisperModelLoadStateProviding = WhisperModelLoadState.shared,
-        whisperService: any WhisperTranscribing = WhisperService(),
-        localRewriteService: any Rewriting = LocalRewriteService.shared,
-        contextRouter: any AssistantContextRouting = LocalModelAssistantContextRouter.shared,
+        transcriptionModelLoadState: any TranscriptionModelLoadStateProviding = TranscriptionModelLoadState.shared,
+        transcriptionService: any SpeechTranscribing = TranscriptionService(),
+        rewriteService: any Rewriting = AssistantCLIService.shared,
         noteCaptureService: any NoteCapturing = NoteCaptureService(),
         historyCaptureService: any HistoryCapturing = HistoryCaptureService(),
         clipboardService: ClipboardService = ClipboardService(),
@@ -221,10 +217,9 @@ final class ActivationStore: ObservableObject {
     ) {
         self.preferences = preferences
         self.readinessProvider = readinessProvider
-        self.whisperModelLoadState = whisperModelLoadState
-        self.whisperService = whisperService
-        self.localRewriteService = localRewriteService
-        self.contextRouter = contextRouter
+        self.transcriptionModelLoadState = transcriptionModelLoadState
+        self.transcriptionService = transcriptionService
+        self.rewriteService = rewriteService
         self.noteCaptureService = noteCaptureService
         self.historyCaptureService = historyCaptureService
         self.clipboardService = clipboardService
@@ -251,19 +246,6 @@ final class ActivationStore: ObservableObject {
         self.screenshotCollector.onFull = { [weak self] in
             self?.sessionScreenshotsFull = true
         }
-    }
-
-    /// Returns the cloud service when cloud LLM is enabled, otherwise the local on-device service.
-    /// Rebuilds the cloud service each call to pick up any config changes between sessions.
-    private var activeRewriteService: any Rewriting {
-        let config = preferences.cloudLLMConfig
-        guard config.isEnabled, !config.modelID.isEmpty else {
-            return localRewriteService
-        }
-        guard let apiKey = CloudLLMKeychain.loadAPIKey(for: config.provider), !apiKey.isEmpty else {
-            return localRewriteService
-        }
-        return CloudRewriteService(config: config, apiKey: apiKey)
     }
 
     // MARK: - Public API
@@ -367,8 +349,7 @@ final class ActivationStore: ObservableObject {
         bufferAccumulator.reset()
         recoveryFeedback = nil
         state = .idle
-        scheduleWhisperModelIdleUnload()
-        scheduleRewriteModelIdleUnload()
+        scheduleTranscriptionModelIdleUnload()
         finalizeSessionAttachments(
             attachments: attachments,
             rawTranscription: "",
@@ -395,8 +376,7 @@ final class ActivationStore: ObservableObject {
         resetSessionMonitoring()
         publishRecoveryFeedback(.restarted)
         state = .recording
-        beginWhisperModelWarmup()
-        beginRewriteModelWarmup()
+        beginTranscriptionModelWarmup()
 
         // If the collector hadn't started yet (restart landed while still
         // waiting on the initial selected-text capture), the task that was
@@ -550,8 +530,7 @@ final class ActivationStore: ObservableObject {
         currentSuccessAttachments = []
         recoveryFeedback = nil
         state = .idle
-        scheduleWhisperModelIdleUnload()
-        scheduleRewriteModelIdleUnload()
+        scheduleTranscriptionModelIdleUnload()
     }
 
     /// Append from success: re-enters recording and pastes the new result after the existing paste.
@@ -650,10 +629,10 @@ final class ActivationStore: ObservableObject {
             return false
         }
 
-        // Block recording until the selected Whisper model is available on disk.
+        // Block recording until the selected Transcription model is available on disk.
         // If it's still downloading, show the progress pill and wait for completion.
-        let selectedModel = preferences.whisperModel
-        if !isWhisperModelReady(selectedModel) {
+        let selectedModel = preferences.transcriptionModel
+        if !isTranscriptionModelReady(selectedModel) {
             beginModelDownloadGate(for: selectedModel)
             return false
         }
@@ -676,8 +655,7 @@ final class ActivationStore: ObservableObject {
         bufferAccumulator.reset()
         successNoteSaveState = configuredSuccessNoteSaveState(noteWasSaved: false)
         state = .recording
-        beginWhisperModelWarmup()
-        beginRewriteModelWarmup()
+        beginTranscriptionModelWarmup()
         beginInitialSelectedTextCapture(sessionID: activeSessionID)
         if preferences.collectScreenshotsWhileRecording {
             beginScreenshotCollection(sessionID: activeSessionID, capture: initialSelectedCaptureTask)
@@ -776,7 +754,7 @@ final class ActivationStore: ObservableObject {
         }
     }
 
-    /// Prepares the Whisper model, captures the selected-text context, transcribes
+    /// Prepares the Transcription model, captures the selected-text context, transcribes
     /// the recorded audio, and applies dictionary replacements. Returns the
     /// processed transcript, or `nil` if the session was superseded mid-flight
     /// (mirroring the original early-`return` guards). Pipeline errors are thrown
@@ -788,36 +766,36 @@ final class ActivationStore: ObservableObject {
         guard isCurrentSession(sessionID) else { return nil }
         finalSelectedCapture = await captureSelectedContent()
 
-        let selectedModel = preferences.whisperModel
+        let selectedModel = preferences.transcriptionModel
         do {
-            let downloadObserver = observeWhisperModelDownloadProgress(
+            let downloadObserver = observeTranscriptionModelDownloadProgress(
                 for: selectedModel,
                 sessionID: sessionID
             )
             defer {
                 downloadObserver.cancel()
-                syncWhisperModelDownloadState(for: selectedModel, phase: .idle, sessionID: sessionID)
+                syncTranscriptionModelDownloadState(for: selectedModel, phase: .idle, sessionID: sessionID)
             }
 
             try await runWithTimeout(
-                nanoseconds: Self.whisperPrepareTimeout,
-                step: "Whisper model prepare"
-            ) { [whisperService] in
-                try await whisperService.prepare(model: selectedModel)
+                nanoseconds: Self.transcriptionPrepareTimeout,
+                step: "Transcription model prepare"
+            ) { [transcriptionService] in
+                try await transcriptionService.prepare(model: selectedModel)
             }
         }
         guard isCurrentSession(sessionID) else { return nil }
 
         let samples = AudioBufferAccumulator.prepareForTranscription(
-            try bufferAccumulator.convertToWhisperFormat(),
+            try bufferAccumulator.convertToTranscriptionFormat(),
             minimumDuration: Self.minimumTranscriptionAudioDuration,
             trailingSilenceDuration: Self.appendedTrailingSilenceDuration
         )
         let text = try await runWithTimeout(
-            nanoseconds: Self.whisperTranscriptionTimeout(forSampleCount: samples.count),
-            step: "Whisper transcription"
-        ) { [whisperService] in
-            try await whisperService.transcribe(samples: samples)
+            nanoseconds: Self.transcriptionTranscriptionTimeout(forSampleCount: samples.count),
+            step: "Transcription transcription"
+        ) { [transcriptionService] in
+            try await transcriptionService.transcribe(samples: samples)
         }
         let trimmed = TriggerTranscriptParser.normalizeTranscript(text)
         let processed = TextReplacementEngine.applyReplacements(
@@ -910,7 +888,7 @@ final class ActivationStore: ObservableObject {
         state = .rewriting
         let rewritingStartedAt = DispatchTime.now().uptimeNanoseconds
         let assistantName = preferences.activeTriggerProfile.activePrimary
-        let systemPrompt = LocalRewriteService.resolveAssistantSystemPrompt(
+        let systemPrompt = AssistantPrompts.resolveAssistantSystemPrompt(
             promptTemplate: preferences.rewriteSystemPromptPrefix,
             assistantName: assistantName
         )
@@ -924,113 +902,31 @@ final class ActivationStore: ObservableObject {
         }
         let dictatedAssistantPrompt = noteIntent.sanitizedPrompt
 
-        // Route external text context into the rewrite prompt when requested.
+        // Every captured source with text goes into the one prompt; the model
+        // decides which the request refers to.
         let externalTextInputs = validatedExternalTextInputs(
             selectedText: await preferredSelectedText(),
             clipboardText: clipboardSnapshot?.plainText,
-            lastTranscription: freshLastTranscriptionForRouting(),
-            selectedImageContent: await preferredSelectedImageContent(),
-            clipboardImageContent: clipboardSnapshot?.imageContent
+            lastTranscription: freshLastTranscriptionForContext()
         )
-        let routingContext = ExternalTextSourceContext(
-            selectedTextAvailable: externalTextInputs.selectedText != nil
-                || externalTextInputs.selectedImageContent != nil,
-            clipboardTextAvailable: externalTextInputs.clipboardText != nil
-                || externalTextInputs.clipboardImageContent != nil,
-            lastTranscriptionAvailable: externalTextInputs.lastTranscription != nil
-        )
-        let routingDecision: AssistantContextRoutingDecision
-        do {
-            routingDecision = try await runWithTimeout(
-                nanoseconds: Self.rewriteTimeout,
-                step: "Context routing"
-            ) { [contextRouter] in
-                try await contextRouter.route(
-                    request: dictatedAssistantPrompt,
-                    availableSources: routingContext
-                )
-            }
-        } catch {
-            // Do not silently continue with a direct prompt if the narrow classifier
-            // fails. That recreates the original failure mode: the final model would
-            // receive no selected/captured text and could only guess what to edit.
-            guard isCurrentSession(sessionID) else { return false }
-            let errorDescription = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            NSLog("MouthKeyboard: context routing failed — \(errorDescription)")
-            recordLastTranscription(processed)
-            if !didPaste {
-                clipboardService.writeToClipboard(processed)
-            }
-            clearSuccessDismissTiming()
-            state = .failure(reason: .modelError("Context routing failed: \(errorDescription)"))
-            playFailureSoundIfNeeded()
-            scheduleDismissToIdle(afterNanoseconds: 2_000_000_000, sessionID: sessionID)
-            finalizeSessionAttachments(
-                attachments: sessionAttachments,
-                rawTranscription: processed,
-                onlyIfAttachmentsPresent: true
-            )
-            return false
-        }
-
         let promptConfiguration = buildRewritePromptBody(
             dictatedContent: dictatedAssistantPrompt,
-            inputs: externalTextInputs,
-            decision: routingDecision
+            inputs: externalTextInputs
         )
-        let routingDecisionForPrompt = promptConfiguration.decisionUsed
         let externalTextWasInjected = promptConfiguration.externalTextInjected
         let effectiveBody = promptConfiguration.body
-        let referencedNoteContexts = noteReferencedContexts(
-            from: routingDecisionForPrompt.matchedSources,
-            inputs: externalTextInputs
-        )
-        let assistantImages = assistantInputImages(
-            from: routingDecisionForPrompt.matchedSources,
-            inputs: externalTextInputs
-        )
 
-        // Direct assistant prompts keep the historical 1500-word floor,
-        // while context-injected prompts still use the stricter model limit.
-        let wordLimit = rewritePromptWordLimit(
-            for: routingDecisionForPrompt,
-            externalTextInjected: externalTextWasInjected
-        )
-        let effectiveWordCount = Self.rewriteWordCount(for: effectiveBody)
-        guard effectiveWordCount <= wordLimit else {
-            guard isCurrentSession(sessionID) else { return false }
-            recordLastTranscription(processed)
-            if !didPaste {
-                clipboardService.writeToClipboard(processed)
-            }
-            let failureSessionID = activeSessionID
-            clearSuccessDismissTiming()
-            state = .failure(reason: .wordLimitExceeded)
-            playFailureSoundIfNeeded()
-            scheduleDismissToIdle(afterNanoseconds: 2_000_000_000, sessionID: failureSessionID)
-            finalizeSessionAttachments(
-                attachments: sessionAttachments,
-                rawTranscription: processed,
-                onlyIfAttachmentsPresent: true
-            )
-            return false
-        }
-
-        // LLM call — routes to cloud or local service based on config
+        // LLM call — one request to the signed-in assistant CLI.
         let rewritten: String
         do {
             let promptBody = effectiveBody
-            if !preferences.cloudLLMConfig.isEnabled {
-                await configureLocalRewriteServiceSelection()
-            }
             rewritten = try await runWithTimeout(
                 nanoseconds: Self.rewriteTimeout,
                 step: "Assistant rewrite"
-            ) { [activeRewriteService] in
-                try await activeRewriteService.generate(
+            ) { [rewriteService] in
+                try await rewriteService.generate(
                     prompt: promptBody,
-                    systemPrompt: systemPrompt,
-                    images: assistantImages
+                    systemPrompt: systemPrompt
                 )
             }
         } catch {
@@ -1067,7 +963,6 @@ final class ActivationStore: ObservableObject {
         guard isCurrentSession(sessionID) else { return false }
         let noteContent = noteCaptureContent(
             rawTranscription: processed,
-            referencedContexts: referencedNoteContexts,
             assistantOutput: rewritten
         )
         let queuedNoteWasSaved = successNoteSaveState == .queued
@@ -1365,26 +1260,6 @@ final class ActivationStore: ObservableObject {
         return capturedContent.text
     }
 
-    private func preferredSelectedImageContent() async -> ClipboardImageContent? {
-        if let capture = finalSelectedCapture, let imageContent = capture.imageContent {
-            return imageContent
-        }
-
-        if let capture = initialSelectedCapture, let imageContent = capture.imageContent {
-            return imageContent
-        }
-
-        guard let initialSelectedCaptureTask else {
-            return nil
-        }
-
-        let capturedContent = await initialSelectedCaptureTask.value
-        if capturedContent != initialSelectedCapture {
-            initialSelectedCapture = capturedContent
-        }
-        return capturedContent.imageContent
-    }
-
     private func captureSelectedContent() async -> SelectedClipboardCapture {
         guard isPostEventPermissionGranted else { return .empty }
 
@@ -1424,18 +1299,12 @@ final class ActivationStore: ObservableObject {
         return text
     }
 
-    // Internal so the `ActivationStore+Rewrite` extension's word-limit checks can
-    // reuse it alongside the in-flow check in `rewriteAndDeliver`.
-    static func rewriteWordCount(for body: String) -> Int {
-        body.split(whereSeparator: { $0.isWhitespace }).count
-    }
-
     private func recordLastTranscription(_ text: String) {
         lastTranscription = text
         lastTranscriptionCapturedAt = dateProvider()
     }
 
-    private func freshLastTranscriptionForRouting() -> String? {
+    private func freshLastTranscriptionForContext() -> String? {
         guard let lastTranscription else { return nil }
         guard let lastTranscriptionCapturedAt else {
             return lastTranscription
@@ -1498,8 +1367,7 @@ final class ActivationStore: ObservableObject {
                 self.clearSuccessDismissTiming()
                 self.successNoteSaveState = nil
                 self.state = .idle
-                self.scheduleWhisperModelIdleUnload()
-                self.scheduleRewriteModelIdleUnload()
+                self.scheduleTranscriptionModelIdleUnload()
             case .idle, .recording, .processing, .modelDownloading, .modelPrewarming, .rewriting:
                 break
             }
@@ -1511,10 +1379,10 @@ final class ActivationStore: ObservableObject {
         !Task.isCancelled && sessionID == activeSessionID
     }
 
-    private static func whisperTranscriptionTimeout(forSampleCount sampleCount: Int) -> UInt64 {
-        let audioSeconds = Double(max(0, sampleCount)) / whisperSampleRate
-        return whisperTranscriptionBaseTimeout
-            + UInt64(audioSeconds) * whisperTranscriptionTimeoutPerAudioSecond
+    private static func transcriptionTranscriptionTimeout(forSampleCount sampleCount: Int) -> UInt64 {
+        let audioSeconds = Double(max(0, sampleCount)) / transcriptionSampleRate
+        return transcriptionTranscriptionBaseTimeout
+            + UInt64(audioSeconds) * transcriptionTranscriptionTimeoutPerAudioSecond
     }
 
     // Internal so `ActivationStore+Notes` can reuse the timeout wrapper for note
@@ -1541,12 +1409,12 @@ final class ActivationStore: ObservableObject {
         }
     }
 
-    /// Internal (not `private`) so `observeWhisperModelDownloadProgress` in the
+    /// Internal (not `private`) so `observeTranscriptionModelDownloadProgress` in the
     /// `ActivationStore+Models` extension can drive it. This stays in the main
     /// file because it mutates the `private(set)` published `state`.
-    func syncWhisperModelDownloadState(
-        for model: WhisperModelChoice,
-        phase: WhisperModelLoadState.Phase,
+    func syncTranscriptionModelDownloadState(
+        for model: TranscriptionModelChoice,
+        phase: TranscriptionModelLoadState.Phase,
         sessionID: UUID
     ) {
         guard sessionID == activeSessionID else { return }
@@ -1565,23 +1433,23 @@ final class ActivationStore: ObservableObject {
         }
     }
 
-    private func beginModelDownloadGate(for model: WhisperModelChoice) {
+    private func beginModelDownloadGate(for model: TranscriptionModelChoice) {
         // If a download isn't already running for this model, kick one off.
-        if case .downloading(let active, _) = whisperModelLoadState.phase, active == model {
+        if case .downloading(let active, _) = transcriptionModelLoadState.phase, active == model {
             // Already in progress — just attach observer.
         } else {
-            WhisperModelLoadState.shared.startDownload(for: model)
+            TranscriptionModelLoadState.shared.startDownload(for: model)
         }
 
-        if case .prewarming(let active) = whisperModelLoadState.phase, active == model {
+        if case .prewarming(let active) = transcriptionModelLoadState.phase, active == model {
             state = .modelPrewarming(model: model)
         } else {
-            let initialProgress: Double
-            if case .downloading(_, let p) = whisperModelLoadState.phase { initialProgress = p } else { initialProgress = 0 }
+            let initialProgress: Double?
+            if case .downloading(_, let p) = transcriptionModelLoadState.phase { initialProgress = p } else { initialProgress = nil }
             state = .modelDownloading(model: model, progress: initialProgress)
         }
 
-        downloadGateCancellable = whisperModelLoadState.phasePublisher
+        downloadGateCancellable = transcriptionModelLoadState.phasePublisher
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] phase in

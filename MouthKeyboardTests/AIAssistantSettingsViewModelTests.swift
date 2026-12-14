@@ -85,7 +85,7 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
         var continuation: CheckedContinuation<Bool, Never>?
         let viewModel = AIAssistantSettingsViewModel(
             preferences: preferences,
-            prepareWhisperModel: {
+            prepareTranscriptionModel: {
                 await withCheckedContinuation { capturedContinuation in
                     continuation = capturedContinuation
                 }
@@ -126,7 +126,7 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
                     continuation = capturedContinuation
                 }
             },
-            prepareWhisperModel: {
+            prepareTranscriptionModel: {
                 true
             }
         )
@@ -172,7 +172,7 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
                     return "Nova Prime"
                 }
             },
-            prepareWhisperModel: {
+            prepareTranscriptionModel: {
                 true
             }
         )
@@ -200,7 +200,7 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.renameState, .preview)
     }
 
-    func testStopRecordingPreparesWhisperModelBeforeCancelledCaptureReturnsTranscript() async {
+    func testStopRecordingPreparesTranscriptionModelBeforeCancelledCaptureReturnsTranscript() async {
         let preferences = makePreferences(activeProfile: .default)
         var didPrepareModel = false
         let viewModel = AIAssistantSettingsViewModel(
@@ -213,7 +213,7 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
                     return didPrepareModel ? "Nova Prime" : nil
                 }
             },
-            prepareWhisperModel: {
+            prepareTranscriptionModel: {
                 didPrepareModel = true
                 return true
             }
@@ -278,11 +278,11 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
         var unloadScheduleCount = 0
         let viewModel = AIAssistantSettingsViewModel(
             preferences: preferences,
-            prepareWhisperModel: { true },
-            scheduleWhisperIdleUnload: {
+            prepareTranscriptionModel: { true },
+            scheduleTranscriptionIdleUnload: {
                 unloadScheduleCount += 1
             },
-            cancelWhisperIdleUnload: {}
+            cancelTranscriptionIdleUnload: {}
         )
 
         viewModel.showRecordControl()
@@ -303,10 +303,10 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
         var unloadScheduleCount = 0
         let viewModel = AIAssistantSettingsViewModel(
             preferences: preferences,
-            scheduleWhisperIdleUnload: {
+            scheduleTranscriptionIdleUnload: {
                 unloadScheduleCount += 1
             },
-            cancelWhisperIdleUnload: {}
+            cancelTranscriptionIdleUnload: {}
         )
         viewModel.previewRecordedName("Project Copilot")
 
@@ -325,11 +325,11 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
         var unloadScheduleCount = 0
         let viewModel = AIAssistantSettingsViewModel(
             preferences: preferences,
-            prepareWhisperModel: { true },
-            scheduleWhisperIdleUnload: {
+            prepareTranscriptionModel: { true },
+            scheduleTranscriptionIdleUnload: {
                 unloadScheduleCount += 1
             },
-            cancelWhisperIdleUnload: {}
+            cancelTranscriptionIdleUnload: {}
         )
 
         viewModel.showRecordControl()
@@ -348,7 +348,7 @@ final class AIAssistantSettingsViewModelTests: XCTestCase {
             transcriptCapture: {
                 throw AudioCaptureError.captureBusy
             },
-            prepareWhisperModel: {
+            prepareTranscriptionModel: {
                 true
             }
         )

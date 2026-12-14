@@ -58,8 +58,9 @@ Do not run UI tests as part of normal development. They launch the real
 app and may require approving OS prompts. Run them only at a machine where you
 can approve prompts, using the `MouthKeyboardManualUI` scheme.
 
-Real model integration tests are slow and require local model assets. They skip
-unless `RUN_MODEL_INTEGRATION_TESTS=1` is set.
+Assistant tests never launch a command-line agent; the process runner is
+injected. To try a real CLI, use the Test button under Settings, Advanced,
+Assistant CLI.
 
 ## Pull Requests
 
