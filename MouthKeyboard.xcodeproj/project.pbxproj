@@ -36,7 +36,6 @@
 		A00000010000000000000128 /* SetupWindowView+ModelStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000020000000000000128 /* SetupWindowView+ModelStatus.swift */; };
 		A00000010000000000000129 /* SetupWindowView+Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000020000000000000129 /* SetupWindowView+Onboarding.swift */; };
 		A00000010000000000000130 /* SetupWindowView+Sections.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000020000000000000130 /* SetupWindowView+Sections.swift */; };
-		A00000010000000000000135 /* SetupWindowView+Tryout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000020000000000000135 /* SetupWindowView+Tryout.swift */; };
 		A00000010000000000000120 /* ShortcutRecorders.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000020000000000000120 /* ShortcutRecorders.swift */; };
 		A00000010000000000000121 /* SettingsComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000020000000000000121 /* SettingsComponents.swift */; };
 		A00000010000000000000122 /* OnboardingComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000020000000000000122 /* OnboardingComponents.swift */; };
@@ -174,7 +173,6 @@
 		A00000020000000000000128 /* SetupWindowView+ModelStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SetupWindowView+ModelStatus.swift"; sourceTree = "<group>"; };
 		A00000020000000000000129 /* SetupWindowView+Onboarding.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SetupWindowView+Onboarding.swift"; sourceTree = "<group>"; };
 		A00000020000000000000130 /* SetupWindowView+Sections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SetupWindowView+Sections.swift"; sourceTree = "<group>"; };
-		A00000020000000000000135 /* SetupWindowView+Tryout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SetupWindowView+Tryout.swift"; sourceTree = "<group>"; };
 		A00000020000000000000120 /* ShortcutRecorders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutRecorders.swift; sourceTree = "<group>"; };
 		A00000020000000000000121 /* SettingsComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsComponents.swift; sourceTree = "<group>"; };
 		A00000020000000000000122 /* OnboardingComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingComponents.swift; sourceTree = "<group>"; };
@@ -369,7 +367,6 @@
 				A00000020000000000000128 /* SetupWindowView+ModelStatus.swift */,
 				A00000020000000000000129 /* SetupWindowView+Onboarding.swift */,
 				A00000020000000000000130 /* SetupWindowView+Sections.swift */,
-				A00000020000000000000135 /* SetupWindowView+Tryout.swift */,
 				A00000020000000000000120 /* ShortcutRecorders.swift */,
 				A00000020000000000000121 /* SettingsComponents.swift */,
 				A00000020000000000000122 /* OnboardingComponents.swift */,
@@ -732,7 +729,6 @@
 				A00000010000000000000128 /* SetupWindowView+ModelStatus.swift in Sources */,
 				A00000010000000000000129 /* SetupWindowView+Onboarding.swift in Sources */,
 				A00000010000000000000130 /* SetupWindowView+Sections.swift in Sources */,
-				A00000010000000000000135 /* SetupWindowView+Tryout.swift in Sources */,
 				A00000010000000000000120 /* ShortcutRecorders.swift in Sources */,
 				A00000010000000000000121 /* SettingsComponents.swift in Sources */,
 				A00000010000000000000122 /* OnboardingComponents.swift in Sources */,
@@ -867,7 +863,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1;
+				MARKETING_VERSION = 0.1.5;
 				ONLY_ACTIVE_ARCH = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.elicarter.MouthKeyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -893,7 +889,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1;
+				MARKETING_VERSION = 0.1.5;
 				PRODUCT_BUNDLE_IDENTIFIER = com.elicarter.MouthKeyboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;

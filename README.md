@@ -40,7 +40,7 @@ Mouth Keyboard turns speech into text anywhere on your Mac. Use it as plain dict
 3. Drag `MouthKeyboard.app` into `Applications`.
 4. Launch Mouth Keyboard from `Applications`.
 
-macOS will ask for Microphone permission on first use. Enable Accessibility permission if you want Mouth Keyboard to auto-paste into other apps.
+Grant Microphone and Accessibility permissions, choose your shortcuts, then click **Finish Setup** on Preferences. Parakeet downloads in the background. You can check its progress in **Settings → Advanced**.
 
 ## Usage
 
@@ -68,6 +68,7 @@ See [PRIVACY.md](PRIVACY.md) for details.
 ## Requirements
 
 - macOS 14 or later
+- Apple silicon for the downloadable DMG
 - Microphone permission
 - Accessibility permission for auto-paste
 

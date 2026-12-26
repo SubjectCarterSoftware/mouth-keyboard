@@ -90,11 +90,10 @@ enum OnboardingStep: String, CaseIterable, Identifiable {
     // Order drives the onboarding flow (via CaseIterable): permissions first
     // (microphone, then accessibility), then recording shortcuts (including the
     // optional screenshot key), then optional preferences (pill position,
-    // vocabulary, transcripts & notes), followed by the Try It Out payoff.
+    // vocabulary, transcripts & notes).
     case permissions
     case shortcuts
     case preferences
-    case speechEngine
 
     var id: String {
         rawValue
@@ -108,7 +107,7 @@ enum OnboardingStep: String, CaseIterable, Identifiable {
             return .permissions
         case "screenshots":
             return .shortcuts
-        case "pillPosition", "vocabularyPacks", "saving":
+        case "pillPosition", "vocabularyPacks", "saving", "speechEngine":
             return .preferences
         default:
             return OnboardingStep(rawValue: resumeToken)
@@ -123,8 +122,6 @@ enum OnboardingStep: String, CaseIterable, Identifiable {
             return "Shortcuts"
         case .preferences:
             return "Preferences"
-        case .speechEngine:
-            return "Try It Out"
         }
     }
 
@@ -136,18 +133,11 @@ enum OnboardingStep: String, CaseIterable, Identifiable {
             return "Set the keys you'll use while recording."
         case .preferences:
             return "All optional. You can change these any time in Settings."
-        case .speechEngine:
-            return "Take Mouth Keyboard for a quick spin — just hold your key and speak."
         }
     }
 
     var continueTitle: String {
-        switch self {
-        case .speechEngine:
-            return "Finish Setup"
-        default:
-            return "Continue"
-        }
+        self == .preferences ? "Finish Setup" : "Continue"
     }
 
     var symbolName: String {
@@ -158,8 +148,6 @@ enum OnboardingStep: String, CaseIterable, Identifiable {
             return "command"
         case .preferences:
             return "slider.horizontal.3"
-        case .speechEngine:
-            return "mic.fill"
         }
     }
 }
@@ -196,7 +184,6 @@ struct SetupWindowView: View {
     @ObservedObject var readinessStore: ReadinessStore
     let mode: SetupWindowMode
     @ObservedObject var transcriptionModelLoadState = TranscriptionModelLoadState.shared
-    @ObservedObject var activationStore = ActivationStore.shared
     @ObservedObject var audioDeviceService = AudioDeviceService.shared
     @StateObject var assistantSettingsViewModel: AIAssistantSettingsViewModel
     @State var isAdvancedSettingsExpanded = false
@@ -214,12 +201,6 @@ struct SetupWindowView: View {
     @State var onboardingStep: OnboardingStep = .permissions
     @State var hasInitializedOnboardingStep = false
     @State var isMicPriorityPickerMenuOpen = false
-    @State var tryoutStep: Int = 0
-    @State var tryoutMaxReachedStep: Int = 0
-    @State var tryoutBoxText: String = ""
-    @State var didCopyTryoutSample: Bool = false
-    @State var tryoutAdvanceTask: Task<Void, Never>?
-    @FocusState var isTryoutBoxFocused: Bool
     @State var accessibilityWaitingForGrant = false
     @State var permissionsAdvanceTask: Task<Void, Never>?
     @StateObject var historyVM: HistorySettingsViewModel
@@ -462,17 +443,6 @@ struct SetupWindowView: View {
 
     var speechEngineStatus: TranscriptionModelLoadState.ModelStatus {
         transcriptionModelLoadState.status(for: preferences.transcriptionModel)
-    }
-
-    var isSpeechEngineReady: Bool {
-        let status = speechEngineStatus
-        return status.isDownloaded && !status.isDownloading && !status.isPrewarming && !status.isLoading && !status.isDeleting
-    }
-
-    /// Setup only waits on the speech model. The assistant is a CLI the user already
-    /// has, so it never blocks finishing setup.
-    var areOnboardingModelsReady: Bool {
-        isSpeechEngineReady
     }
 
     var onboardingStepSequence: [OnboardingStep] {
@@ -724,7 +694,6 @@ struct SetupWindowView: View {
         .onDisappear {
             updatePillPositionPreview(nil)
             assistantSettingsViewModel.handleSettingsDismissed()
-            cancelTryoutAdvance()
             permissionsAdvanceTask?.cancel()
             permissionsAdvanceTask = nil
         }

@@ -337,11 +337,11 @@ final class PermissionServiceTests: XCTestCase {
         XCTAssertEqual(OnboardingPermissionGate.microphoneAction(for: .authorized), .none)
     }
 
-    func testOnboardingStepOrderHasFourSteps() {
-        XCTAssertEqual(OnboardingStep.allCases, [.permissions, .shortcuts, .preferences, .speechEngine])
+    func testOnboardingStepOrderHasThreeSteps() {
+        XCTAssertEqual(OnboardingStep.allCases, [.permissions, .shortcuts, .preferences])
     }
 
-    func testOnboardingResumeTokensFromEightStepFlowMapToNewSteps() {
+    func testOnboardingResumeTokensFromPreviousFlows() {
         let expected: [String: OnboardingStep] = [
             "microphone": .permissions,
             "accessibility": .permissions,
@@ -350,7 +350,7 @@ final class PermissionServiceTests: XCTestCase {
             "saving": .preferences,
             "shortcuts": .shortcuts,
             "screenshots": .shortcuts,
-            "speechEngine": .speechEngine,
+            "speechEngine": .preferences,
             "permissions": .permissions,
             "preferences": .preferences,
         ]
@@ -361,8 +361,8 @@ final class PermissionServiceTests: XCTestCase {
     }
 
     func testOnboardingContinueTitles() {
-        XCTAssertEqual(OnboardingStep.speechEngine.continueTitle, "Finish Setup")
-        for step in [OnboardingStep.permissions, .shortcuts, .preferences] {
+        XCTAssertEqual(OnboardingStep.preferences.continueTitle, "Finish Setup")
+        for step in [OnboardingStep.permissions, .shortcuts] {
             XCTAssertEqual(step.continueTitle, "Continue")
         }
     }

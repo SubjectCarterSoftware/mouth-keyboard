@@ -57,7 +57,7 @@ struct OnboardingStatusBadge: View {
     }
 }
 
-/// Spacing shared by every onboarding step so the four steps read as one flow.
+/// Spacing shared by every onboarding step so the three steps read as one flow.
 enum OnboardingRowMetrics {
     static let rowSpacing: CGFloat = 12
     static let rowPadding: CGFloat = 16

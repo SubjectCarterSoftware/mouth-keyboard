@@ -2,6 +2,19 @@
 
 All notable public release changes should be documented here.
 
+## 0.1.5
+
+- Finish setup on Preferences after Permissions and Shortcuts. The speech model
+  downloads in the background, so you can close setup immediately.
+- Dictation now uses NVIDIA Parakeet for local English transcription. Check
+  download progress in Settings → Advanced.
+- Assistant requests now use your signed-in Claude Code, Codex or Antigravity
+  CLI. Choose the CLI, model and access level in Settings → Advanced → Assistant CLI.
+  If the assistant fails, Mouth Keyboard returns the raw transcript.
+- Capture a region of the screen while recording with the Screenshot button
+  or a custom shortcut. Restart a recording with Ctrl-R and keep your screenshots.
+- Copy text and screenshots separately from the Done pill.
+
 ## 0.1.4
 
 - Images copied while a recording is running (e.g. a Cmd+Ctrl+Shift+4

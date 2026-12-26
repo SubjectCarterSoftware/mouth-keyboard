@@ -4,57 +4,14 @@ import SwiftUI
 // MARK: - Onboarding flow
 
 extension SetupWindowView {
-    /// The Try It Out subtitle reflects whether the speech model is still
-    /// preparing, since the tryout is gated on readiness.
-    var currentOnboardingSubtitle: String {
-        if onboardingStep == .speechEngine, !areOnboardingModelsReady {
-            return "Hang tight — getting your speech model ready. You can try it out the moment it's done."
-        }
-        return onboardingStep.subtitle
-    }
-
-    func isStepComplete(_ step: OnboardingStep) -> Bool {
-        switch step {
-        case .permissions:
-            return arePermissionsGranted
-        case .shortcuts, .preferences:
-            return true
-        case .speechEngine:
-            return areOnboardingModelsReady
-        }
-    }
-
-    func canResume(step: OnboardingStep) -> Bool {
-        for candidate in onboardingStepSequence {
-            if candidate == step {
-                return true
-            }
-
-            guard isStepComplete(candidate) else {
-                return false
-            }
-        }
-
-        return true
-    }
-
-    func firstIncompleteOnboardingStep() -> OnboardingStep? {
-        onboardingStepSequence.first(where: { !isStepComplete($0) })
-    }
-
     func synchronizeOnboardingStepIfNeeded() {
         guard mode == .onboarding else { return }
         guard !hasInitializedOnboardingStep else { return }
         hasInitializedOnboardingStep = true
 
-        if let resumeToken = preferences.onboardingResumeToken,
-           let resumedStep = OnboardingStep.resolving(resumeToken: resumeToken),
-           canResume(step: resumedStep) {
-            onboardingStep = resumedStep
-            return
-        }
-
-        onboardingStep = firstIncompleteOnboardingStep() ?? .speechEngine
+        guard arePermissionsGranted else { return }
+        onboardingStep = preferences.onboardingResumeToken
+            .flatMap(OnboardingStep.resolving(resumeToken:)) ?? .preferences
     }
 
     func persistOnboardingProgress() {
@@ -63,8 +20,8 @@ extension SetupWindowView {
     }
 
     func advanceOnboarding() {
-        if onboardingStep == .speechEngine {
-            guard areOnboardingModelsReady else { return }
+        guard canContinueOnboarding else { return }
+        if onboardingStep == .preferences {
             completeOnboarding()
             return
         }
@@ -91,7 +48,7 @@ extension SetupWindowView {
     }
 
     var canContinueOnboarding: Bool {
-        isStepComplete(onboardingStep)
+        onboardingStep != .permissions || arePermissionsGranted
     }
 
     @ViewBuilder
@@ -103,8 +60,6 @@ extension SetupWindowView {
             onboardingScrollableStep { onboardingShortcutsStep }
         case .preferences:
             onboardingScrollableStep { onboardingPreferencesStep }
-        case .speechEngine:
-            onboardingSpeechEngineStep
         }
     }
 
@@ -436,33 +391,6 @@ extension SetupWindowView {
         .accessibilityIdentifier("onboarding.preferences")
     }
 
-    // MARK: Step 4 — Try It Out
-
-    var onboardingSpeechEngineStep: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            tryoutTopBar
-
-            Divider().opacity(0.35)
-
-            onboardingTryoutSection
-
-            if areOnboardingModelsReady {
-                Divider().opacity(0.35)
-                tryoutNavigationBar
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: SettingsLayoutMetrics.cardCornerRadius, style: .continuous)
-                .fill(SetupColorPalette.cardBackground)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: SettingsLayoutMetrics.cardCornerRadius, style: .continuous)
-                .strokeBorder(SetupColorPalette.cardBorder, lineWidth: 1)
-        )
-    }
-
     var onboardingBody: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 24) {
@@ -503,7 +431,7 @@ extension SetupWindowView {
                             .font(.system(size: 34, weight: .bold, design: .rounded))
                             .frame(maxWidth: .infinity, alignment: .center)
 
-                        Text(currentOnboardingSubtitle)
+                        Text(onboardingStep.subtitle)
                             .font(.title3)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
